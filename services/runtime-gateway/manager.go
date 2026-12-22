@@ -12,7 +12,12 @@ import (
 	"time"
 )
 
-const pullTimeout = 5 * time.Minute
+const (
+	pullTimeout   = 5 * time.Minute
+	dockerTimeout = 30 * time.Second
+	retryPause    = 30 * time.Second // after a failed start of the same deployment
+	checkPeriod   = 5 * time.Second  // how often Docker is asked about crashed apps
+)
 
 var (
 	errBusy        = errors.New("too many running apps")
@@ -21,8 +26,9 @@ var (
 
 // operation is a long Docker action on one app. Only one runs at a time, the others wait for done.
 type operation struct {
-	done chan struct{}
-	err  error // read only after done is closed
+	start bool // a start leaves the current version alone, so it keeps serving meanwhile
+	done  chan struct{}
+	err   error // read only after done is closed
 }
 
 // app is the state of one slug. All fields are guarded by Manager.mu.
@@ -30,12 +36,19 @@ type app struct {
 	// cur is the version that serves requests, running or asleep. It is never changed, only replaced.
 	cur *appContainer
 	op  *operation
+
+	active     int // requests in progress, open WebSockets included
+	lastActive time.Time
+
+	failedDeployment string
+	failedAt         time.Time
 }
 
-// Manager starts containers and remembers which one serves each slug.
+// Manager starts and stops containers and remembers which one serves each slug.
 type Manager struct {
 	rt           Runtime
 	startTimeout time.Duration
+	idleTimeout  time.Duration
 	maxActive    int
 	// probe waits until the app answers. Tests replace it.
 	probe func(ctx context.Context, c appContainer) error
@@ -44,8 +57,8 @@ type Manager struct {
 	apps map[string]*app
 }
 
-func newManager(rt Runtime, startTimeout time.Duration, maxActive int) *Manager {
-	m := &Manager{rt: rt, startTimeout: startTimeout, maxActive: maxActive, apps: map[string]*app{}}
+func newManager(rt Runtime, startTimeout, idleTimeout time.Duration, maxActive int) *Manager {
+	m := &Manager{rt: rt, startTimeout: startTimeout, idleTimeout: idleTimeout, maxActive: maxActive, apps: map[string]*app{}}
 	m.probe = m.waitReady
 	return m
 }
@@ -59,37 +72,80 @@ func (m *Manager) app(slug string) *app {
 	return a
 }
 
+// use counts one more request. The caller holds mu and must call release when the request is over.
+func (m *Manager) use(a *app) (addr string, release func()) {
+	a.active++
+	return address(*a.cur), func() {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		a.active--
+		a.lastActive = time.Now()
+	}
+}
+
 // Acquire returns the address of a ready container, starting one if needed.
-func (m *Manager) Acquire(ctx context.Context, info runtimeInfo) (string, error) {
+//
+// While an old version is running, it serves requests and the new one starts in the background.
+// If the old one is asleep, requests wait for the new one.
+func (m *Manager) Acquire(ctx context.Context, info runtimeInfo) (string, func(), error) {
 	for {
 		m.mu.Lock()
 		a := m.app(info.Slug)
-		if cur := a.cur; cur != nil && cur.Running && cur.DeploymentID == info.DeploymentID && cur.ProjectID == info.ProjectID {
-			m.mu.Unlock()
-			return address(*cur), nil
+		// The slug of a deleted project was taken by another one: that container is not an old version.
+		if a.op == nil && a.cur != nil && a.cur.ProjectID != info.ProjectID {
+			a.cur, a.failedDeployment = nil, ""
 		}
+		failed := a.failedDeployment == info.DeploymentID && time.Since(a.failedAt) < retryPause
+
+		if a.cur != nil && a.cur.Running && a.cur.ProjectID == info.ProjectID && (a.op == nil || a.op.start) {
+			if a.cur.DeploymentID != info.DeploymentID && a.op == nil && !failed {
+				m.begin(a, info, nil)
+			}
+			addr, release := m.use(a)
+			m.mu.Unlock()
+			return addr, release, nil
+		}
+
 		op := a.op
 		if op == nil {
+			var wake *appContainer
+			if failed {
+				// The new version is broken: wake the old one, if there is one.
+				if a.cur == nil || a.cur.DeploymentID == info.DeploymentID {
+					m.mu.Unlock()
+					return "", nil, errStartFailed
+				}
+				wake = a.cur
+			}
 			if !m.hasRoom(a) {
 				m.mu.Unlock()
-				return "", errBusy
+				return "", nil, errBusy
 			}
-			op = &operation{done: make(chan struct{})}
-			a.op = op
-			// The start does not depend on ctx: it goes on even if this browser disconnects.
-			go m.start(a, op, info)
+			op = m.begin(a, info, wake)
 		}
 		m.mu.Unlock()
 
 		select {
 		case <-op.done:
 			if op.err != nil {
-				return "", op.err
+				return "", nil, op.err
 			}
 		case <-ctx.Done():
-			return "", ctx.Err()
+			return "", nil, ctx.Err()
 		}
 	}
+}
+
+// AcquireRunning serves whatever already runs. It is used when core-api does not answer.
+func (m *Manager) AcquireRunning(slug string) (string, func(), bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	a := m.apps[slug]
+	if a == nil || a.cur == nil || !a.cur.Running || (a.op != nil && !a.op.start) {
+		return "", nil, false
+	}
+	addr, release := m.use(a)
+	return addr, release, true
 }
 
 // hasRoom reports whether one more app may run. A new version of a running app always may.
@@ -107,18 +163,47 @@ func (m *Manager) hasRoom(target *app) bool {
 	return active < m.maxActive
 }
 
-// start brings up the version described by info and makes it current.
-func (m *Manager) start(a *app, op *operation, info runtimeInfo) {
-	c, err := m.launch(info)
+// begin starts an operation in the background. The caller holds mu.
+// It does not depend on any request: it goes on even if the browser disconnects.
+func (m *Manager) begin(a *app, info runtimeInfo, wake *appContainer) *operation {
+	op := &operation{start: true, done: make(chan struct{})}
+	a.op = op
+	go m.start(a, op, info, wake, a.cur, a.failedDeployment == info.DeploymentID)
+	return op
+}
+
+// start brings up the version described by info, or wakes the old one, and makes it current.
+func (m *Manager) start(a *app, op *operation, info runtimeInfo, wake, old *appContainer, retry bool) {
+	var c appContainer
+	var err error
+	failed := false
+	if wake != nil {
+		c, err = m.run(*wake)
+	} else {
+		c, err = m.launch(info, old, retry)
+		if err != nil {
+			failed = true
+			log.Printf("%s: start %s: %v", info.Slug, info.DeploymentID, err)
+			// The new version did not start and nothing is running: bring the old one back.
+			if old != nil && !old.Running && old.DeploymentID != info.DeploymentID {
+				c, err = m.run(*old)
+			}
+		}
+	}
 	if err != nil {
-		log.Printf("%s: start %s: %v", info.Slug, info.DeploymentID, err)
+		log.Printf("%s: start: %v", info.Slug, err)
 		err = fmt.Errorf("%w: %v", errStartFailed, err)
 	}
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if failed {
+		a.failedDeployment, a.failedAt = info.DeploymentID, time.Now()
+	} else if wake == nil {
+		a.failedDeployment = ""
+	}
 	if err == nil {
-		a.cur = &c
+		a.cur, a.lastActive = &c, time.Now()
 	}
 	op.err = err
 	a.op = nil
@@ -126,8 +211,8 @@ func (m *Manager) start(a *app, op *operation, info runtimeInfo) {
 }
 
 // launch reuses the container of this deployment or creates one, and waits until it is ready.
-// Containers of other versions are removed only after that.
-func (m *Manager) launch(info runtimeInfo) (appContainer, error) {
+// The old container is removed only after that.
+func (m *Manager) launch(info runtimeInfo, old *appContainer, retry bool) (appContainer, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), pullTimeout)
 	defer cancel()
 
@@ -137,9 +222,13 @@ func (m *Manager) launch(info runtimeInfo) (appContainer, error) {
 	}
 	var target *appContainer
 	for _, c := range existing {
-		// The project id matters: a deleted project's slug may be taken by another one.
-		if c.DeploymentID == info.DeploymentID && c.ProjectID == info.ProjectID {
+		same := c.DeploymentID == info.DeploymentID && c.ProjectID == info.ProjectID
+		switch {
+		case same && !(retry && !c.Running):
 			target = &c
+		case same || old == nil || c.ID != old.ID:
+			// A failed attempt or a leftover: its logs are not needed any more.
+			m.remove(ctx, c)
 		}
 	}
 	if target == nil {
@@ -153,30 +242,167 @@ func (m *Manager) launch(info runtimeInfo) (appContainer, error) {
 		target = &c
 	}
 
+	c, err := m.run(*target)
+	if err != nil {
+		return appContainer{}, err
+	}
+	if old != nil && old.ID != c.ID {
+		m.remove(ctx, *old)
+	}
+	return c, nil
+}
+
+// run starts a container and waits until it answers. A container that does not is stopped,
+// but kept: the user needs its logs.
+func (m *Manager) run(c appContainer) (appContainer, error) {
 	// START_TIMEOUT does not include the image download.
-	startCtx, cancelStart := context.WithTimeout(context.Background(), m.startTimeout)
-	defer cancelStart()
-	err = m.rt.Start(startCtx, target.ID)
+	ctx, cancel := context.WithTimeout(context.Background(), m.startTimeout)
+	defer cancel()
+	err := m.rt.Start(ctx, c.ID)
 	if err == nil {
-		err = m.probe(startCtx, *target)
+		err = m.probe(ctx, c)
 	}
 	if err != nil {
-		// Stopped but kept: the user needs its logs.
-		if stopErr := m.rt.Stop(ctx, target.ID); stopErr != nil {
-			log.Printf("%s: stop: %v", info.Slug, stopErr)
+		stopCtx, cancelStop := context.WithTimeout(context.Background(), dockerTimeout)
+		defer cancelStop()
+		if stopErr := m.rt.Stop(stopCtx, c.ID); stopErr != nil {
+			log.Printf("%s: stop: %v", c.Slug, stopErr)
 		}
 		return appContainer{}, err
 	}
-	target.Running = true
+	c.Running = true
+	return c, nil
+}
 
-	for _, c := range existing {
-		if c.ID != target.ID {
-			if err := m.rt.Remove(ctx, c.ID); err != nil {
-				log.Printf("%s: remove %s: %v", info.Slug, c.Name, err)
-			}
+func (m *Manager) remove(ctx context.Context, c appContainer) {
+	if err := m.rt.Remove(ctx, c.ID); err != nil {
+		log.Printf("%s: remove %s: %v", c.Slug, c.Name, err)
+	}
+}
+
+// asleep returns a copy of a container marked as stopped.
+func asleep(c appContainer) *appContainer {
+	c.Running = false
+	return &c
+}
+
+// Monitor stops idle apps and notices crashed ones until ctx is done.
+func (m *Manager) Monitor(ctx context.Context) {
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	lastCheck := time.Now()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		m.stopIdle()
+		if time.Since(lastCheck) >= checkPeriod {
+			lastCheck = time.Now()
+			m.checkAll()
 		}
 	}
-	return *target, nil
+}
+
+// stopIdle stops, but does not remove, containers without requests for idleTimeout.
+func (m *Manager) stopIdle() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, a := range m.apps {
+		if a.cur == nil || !a.cur.Running || a.op != nil || a.active > 0 || time.Since(a.lastActive) < m.idleTimeout {
+			continue
+		}
+		// From this moment requests wait for the stop to finish and then start the app again.
+		op := &operation{done: make(chan struct{})}
+		a.op = op
+		go m.stop(a, op, *a.cur)
+	}
+}
+
+func (m *Manager) stop(a *app, op *operation, c appContainer) {
+	ctx, cancel := context.WithTimeout(context.Background(), dockerTimeout)
+	defer cancel()
+	err := m.rt.Stop(ctx, c.ID)
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err != nil {
+		log.Printf("%s: stop: %v", c.Slug, err)
+		a.lastActive = time.Now() // try again later
+	} else {
+		a.cur = asleep(c)
+	}
+	a.op = nil
+	close(op.done)
+}
+
+func (m *Manager) checkAll() {
+	m.mu.Lock()
+	var slugs []string
+	for slug := range m.apps {
+		slugs = append(slugs, slug)
+	}
+	m.mu.Unlock()
+	for _, slug := range slugs {
+		m.Check(slug)
+	}
+}
+
+// Check marks an app as stopped if its container is not running, so the next request starts it again.
+func (m *Manager) Check(slug string) {
+	m.mu.Lock()
+	a := m.apps[slug]
+	if a == nil || a.cur == nil || !a.cur.Running || a.op != nil {
+		m.mu.Unlock()
+		return
+	}
+	seen := a.cur
+	m.mu.Unlock()
+
+	ctx, cancel := context.WithTimeout(context.Background(), dockerTimeout)
+	defer cancel()
+	running, err := m.rt.Running(ctx, seen.ID)
+	if err != nil || running {
+		return
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	// Nothing must have happened to the app while Docker was answering.
+	if a.cur == seen && a.op == nil {
+		log.Printf("%s: container %s is not running", slug, seen.Name)
+		a.cur = asleep(*seen)
+	}
+}
+
+// Recover takes over the containers left from the previous run of the gateway.
+func (m *Manager) Recover(ctx context.Context) error {
+	all, err := m.rt.List(ctx, "")
+	if err != nil {
+		return err
+	}
+	m.mu.Lock()
+	var extra []appContainer
+	for _, c := range all { // oldest first
+		a := m.app(c.Slug)
+		switch {
+		case a.cur == nil:
+			a.cur, a.lastActive = &c, time.Now()
+		case c.Running && !a.cur.Running:
+			a.cur = &c
+		case c.Running:
+			// Two running versions: the older one was serving. core-api will say if it is time to switch.
+			extra = append(extra, c)
+		}
+	}
+	m.mu.Unlock()
+	for _, c := range extra {
+		if err := m.rt.Stop(ctx, c.ID); err != nil {
+			log.Printf("%s: stop: %v", c.Slug, err)
+		}
+	}
+	return nil
 }
 
 func address(c appContainer) string {

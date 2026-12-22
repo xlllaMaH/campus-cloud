@@ -56,6 +56,12 @@ func publicHandler(baseDomain string, core *coreClient, apps *Manager) http.Hand
 		case errors.Is(err, errNoDeployment):
 			errorPage(w, http.StatusConflict, "Ещё не задеплоено", "У проекта пока нет успешного деплоя. Запустите Deploy в панели.")
 		case err != nil:
+			// core-api is down: apps that already run keep working.
+			if addr, release, ok := apps.AcquireRunning(slug); ok {
+				defer release()
+				proxyTo(apps, slug, addr).ServeHTTP(w, r)
+				return
+			}
 			errorPage(w, http.StatusServiceUnavailable, "Сервис временно недоступен", "Попробуйте через несколько секунд.")
 		default:
 			serveApp(w, r, apps, info)
@@ -65,7 +71,7 @@ func publicHandler(baseDomain string, core *coreClient, apps *Manager) http.Hand
 
 func serveApp(w http.ResponseWriter, r *http.Request, apps *Manager, info runtimeInfo) {
 	// The first request waits here while the container starts.
-	addr, err := apps.Acquire(r.Context(), info)
+	addr, release, err := apps.Acquire(r.Context(), info)
 	switch {
 	case r.Context().Err() != nil: // the browser is gone, nobody to answer
 	case errors.Is(err, errBusy):
@@ -73,12 +79,13 @@ func serveApp(w http.ResponseWriter, r *http.Request, apps *Manager, info runtim
 	case err != nil:
 		errorPage(w, http.StatusServiceUnavailable, "Не удалось запустить приложение", "Причину смотрите в логах проекта в панели. Приложение должно слушать 0.0.0.0 и порт из настроек проекта.")
 	default:
-		proxyTo(addr).ServeHTTP(w, r)
+		defer release()
+		proxyTo(apps, info.Slug, addr).ServeHTTP(w, r)
 	}
 }
 
 // proxyTo forwards a request to a container. WebSockets work too: ServeHTTP returns when they close.
-func proxyTo(addr string) *httputil.ReverseProxy {
+func proxyTo(apps *Manager, slug, addr string) *httputil.ReverseProxy {
 	return &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.SetURL(&url.URL{Scheme: "http", Host: addr})
@@ -90,6 +97,7 @@ func proxyTo(addr string) *httputil.ReverseProxy {
 				return
 			}
 			log.Printf("proxy %s: %v", addr, err)
+			apps.Check(slug) // if the container has died, the next request starts it again
 			errorPage(w, http.StatusBadGateway, "Приложение не отвечает", "Обновите страницу через несколько секунд.")
 		},
 	}

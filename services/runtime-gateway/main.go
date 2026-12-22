@@ -66,7 +66,7 @@ func main() {
 		log.Fatal(err)
 	}
 	core := newCoreClient(cfg.coreURL, cfg.internalToken)
-	apps := newManager(docker, cfg.startTimeout, cfg.maxActive)
+	apps := newManager(docker, cfg.startTimeout, cfg.idleTimeout, cfg.maxActive)
 
 	// No read or write timeouts: proxied requests and WebSockets may live for a long time.
 	public := &http.Server{Addr: ":8080", Handler: publicHandler(cfg.baseDomain, core, apps), ReadHeaderTimeout: 10 * time.Second}
@@ -74,6 +74,12 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+
+	// Before the ports are open, so that no request creates a second container.
+	if err := apps.Recover(ctx); err != nil {
+		log.Fatalf("recover containers: %v", err)
+	}
+	go apps.Monitor(ctx)
 
 	for _, server := range []*http.Server{public, internal} {
 		go func() {
