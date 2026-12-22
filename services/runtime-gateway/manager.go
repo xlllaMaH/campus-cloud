@@ -23,6 +23,7 @@ const (
 var (
 	errBusy        = errors.New("too many running apps")
 	errStartFailed = errors.New("app failed to start")
+	errStarting    = errors.New("app is starting")
 )
 
 // operation is a long Docker action on one app. Only one runs at a time, the others wait for done.
@@ -44,6 +45,7 @@ type app struct {
 
 	failedDeployment string
 	failedAt         time.Time
+	down             bool // the last start left nothing to serve
 }
 
 // Manager starts and stops containers and remembers which one serves each slug.
@@ -88,8 +90,9 @@ func (m *Manager) use(a *app) (addr string, release func()) {
 // Acquire returns the address of a ready container, starting one if needed.
 //
 // While an old version is running, it serves requests and the new one starts in the background.
-// If the old one is asleep, requests wait for the new one.
-func (m *Manager) Acquire(ctx context.Context, info runtimeInfo) (string, func(), error) {
+// If the old one is asleep, requests wait for the new one. With wait set to false
+// such a request gets errStarting at once, and the start goes on without it.
+func (m *Manager) Acquire(ctx context.Context, info runtimeInfo, wait bool) (string, func(), error) {
 	for {
 		m.mu.Lock()
 		a := m.app(info.Slug)
@@ -113,7 +116,9 @@ func (m *Manager) Acquire(ctx context.Context, info runtimeInfo) (string, func()
 			var wake *appContainer
 			if failed {
 				// The new version is broken: wake the old one, if there is one.
-				if a.cur == nil || a.cur.DeploymentID == info.DeploymentID {
+				// A waiting page reloads itself: after the old one failed too it must show the error,
+				// not start the old one again and again.
+				if a.cur == nil || a.cur.DeploymentID == info.DeploymentID || (!wait && a.down) {
 					m.mu.Unlock()
 					return "", nil, errStartFailed
 				}
@@ -126,6 +131,9 @@ func (m *Manager) Acquire(ctx context.Context, info runtimeInfo) (string, func()
 			op = m.begin(a, info, wake)
 		}
 		m.mu.Unlock()
+		if !wait {
+			return "", nil, errStarting
+		}
 
 		select {
 		case <-op.done:
@@ -211,6 +219,7 @@ func (m *Manager) start(a *app, op *operation, info runtimeInfo, wake, old *appC
 		a.cur, a.lastActive = &c, time.Now()
 	}
 	op.err = err
+	a.down = err != nil
 	a.op = nil
 	close(op.done)
 	m.mu.Unlock()

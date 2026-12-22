@@ -81,7 +81,7 @@ func TestParallelRequestsStartOnce(t *testing.T) {
 	// The first request disconnects while the app is still starting.
 	ctx, cancel := context.WithCancel(context.Background())
 	first := make(chan error)
-	go func() { _, _, err := m.Acquire(ctx, testInfo); first <- err }()
+	go func() { _, _, err := m.Acquire(ctx, testInfo, true); first <- err }()
 	for rt.created.Load() == 0 {
 		time.Sleep(time.Millisecond)
 	}
@@ -95,7 +95,7 @@ func TestParallelRequestsStartOnce(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if _, _, err := m.Acquire(context.Background(), testInfo); err != nil {
+			if _, _, err := m.Acquire(context.Background(), testInfo, true); err != nil {
 				t.Error(err)
 			}
 		}()
@@ -116,7 +116,7 @@ func TestIdleMonitorKeepsBusyContainer(t *testing.T) {
 		return ok
 	}
 
-	_, release, err := m.Acquire(context.Background(), testInfo)
+	_, release, err := m.Acquire(context.Background(), testInfo, true)
 	if err != nil {
 		t.Fatal(err)
 	}

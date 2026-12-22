@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -37,7 +38,7 @@ func loadConfig() (config, error) {
 		baseDomain:    env("BASE_DOMAIN", "localhost"),
 		appsNetwork:   env("APPS_NETWORK", "paas-apps"),
 	}
-	// Without a token anyone in the apps network could call the internal API.
+	// Without a token anyone who reaches port 8081 could call the internal API.
 	if cfg.internalToken == "" {
 		return cfg, errors.New("INTERNAL_TOKEN is not set")
 	}
@@ -81,13 +82,22 @@ func main() {
 	}
 	go apps.Monitor(ctx)
 
-	for _, server := range []*http.Server{public, internal} {
-		go func() {
-			if err := server.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
-				log.Fatal(err)
-			}
-		}()
+	// Without the list of blocked addresses port 8081 is not opened at all.
+	appSubnets, err := docker.Subnets(ctx)
+	if err != nil {
+		log.Fatalf("network %s: %v", cfg.appsNetwork, err)
 	}
+	internalListener, err := net.Listen("tcp", internal.Addr)
+	if err != nil {
+		log.Fatal(err)
+	}
+	serve := func(run func() error) {
+		if err := run(); !errors.Is(err, http.ErrServerClosed) {
+			log.Fatal(err)
+		}
+	}
+	go serve(public.ListenAndServe)
+	go serve(func() error { return internal.Serve(filteredListener{internalListener, appSubnets}) })
 	log.Print("runtime-gateway: public :8080, internal :8081")
 
 	<-ctx.Done()

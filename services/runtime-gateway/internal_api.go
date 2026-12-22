@@ -5,7 +5,10 @@ import (
 	"crypto/subtle"
 	"errors"
 	"log"
+	"net"
 	"net/http"
+	"net/netip"
+	"slices"
 	"strconv"
 )
 
@@ -24,6 +27,32 @@ func parseTail(value string) (int, bool) {
 		return 0, false
 	}
 	return min(n, maxTail), true
+}
+
+// filteredListener drops connections of the blocked networks before any byte is read.
+// Student apps share a network with the gateway, and port 8081 is not for them.
+type filteredListener struct {
+	net.Listener
+	blocked []netip.Prefix
+}
+
+func (l filteredListener) Accept() (net.Conn, error) {
+	for {
+		conn, err := l.Listener.Accept()
+		if err != nil || !l.isBlocked(conn.RemoteAddr()) && !l.isBlocked(conn.LocalAddr()) {
+			return conn, err
+		}
+		_ = conn.Close()
+	}
+}
+
+func (l filteredListener) isBlocked(addr net.Addr) bool {
+	tcp, ok := addr.(*net.TCPAddr)
+	if !ok {
+		return true
+	}
+	ip := tcp.AddrPort().Addr().Unmap() // IPv4 comes as ::ffff:a.b.c.d on a dual stack socket
+	return slices.ContainsFunc(l.blocked, func(p netip.Prefix) bool { return p.Contains(ip) })
 }
 
 // internalHandler serves port 8081. The token is checked before routing, so every route is protected.
