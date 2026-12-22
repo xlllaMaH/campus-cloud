@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Новый проект</h1>
+{% include "_errors.html" %}
+{% if not repositories %}
+<p>На GitHub нет ваших публичных репозиториев.</p>
+{% else %}
+<form method="post" action="/projects">
+  <input type="hidden" name="csrf_token" value="{{ request.session.csrf_token }}">
+  <label for="repo">Репозиторий</label>
+  <select id="repo" name="repo" required>
+    {% for repository in repositories %}
+    <option value="{{ repository.full_name }}"{% if repository.full_name == form.repo %} selected{% endif %}>{{ repository.full_name }}</option>
+    {% endfor %}
+  </select>
+  <label for="slug">Поддомен</label>
+  <input id="slug" name="slug" value="{{ form.slug }}" maxlength="31" required>
+  {% include "_settings_fields.html" %}
+  <button type="submit">Создать</button>
+</form>
+{% endif %}
+{% endblock %}

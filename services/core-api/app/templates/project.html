@@ -1,0 +1,80 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>{{ project.slug }}</h1>
+<dl>
+  <dt>Репозиторий</dt>
+  <dd><a href="https://github.com/{{ project.repo_full_name }}">{{ project.repo_full_name }}</a></dd>
+  <dt>Адрес приложения</dt>
+  <dd><a href="{{ app_url(project) }}">{{ app_url(project) }}</a></dd>
+</dl>
+
+<h2>Деплои</h2>
+<form method="post" action="/projects/{{ project.id }}/deploy">
+  <input type="hidden" name="csrf_token" value="{{ request.session.csrf_token }}">
+  <button type="submit">Deploy</button>
+</form>
+{% if deployments %}
+<table>
+  <thead>
+    <tr><th>Коммит</th><th>Статус</th><th>Создан</th></tr>
+  </thead>
+  <tbody>
+    {% for deployment in deployments %}
+    <tr>
+      <td><a href="/projects/{{ project.id }}/deployments/{{ deployment.id }}"><code>{{ deployment.commit_sha[:12] }}</code></a></td>
+      <td>{{ deployment.status }}</td>
+      <td>{{ deployment.created_at.strftime("%d.%m.%Y %H:%M") }} UTC</td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% else %}
+<p>Деплоев пока нет.</p>
+{% endif %}
+
+<h2>Логи приложения</h2>
+{% if app_log is none %}
+<p>Логи временно недоступны.</p>
+{% elif app_log %}
+<pre>
+{{ app_log }}</pre>
+{% else %}
+<p>Логов нет: приложение ещё не запускалось или остановлено после простоя.</p>
+{% endif %}
+
+<h2>Настройки</h2>
+<p>Изменения применятся со следующего деплоя.</p>
+{% include "_errors.html" %}
+<form method="post" action="/projects/{{ project.id }}/settings">
+  <input type="hidden" name="csrf_token" value="{{ request.session.csrf_token }}">
+  {% include "_settings_fields.html" %}
+  <button type="submit">Сохранить</button>
+</form>
+
+<h2>Webhook</h2>
+<p>Чтобы push в основную ветку запускал деплой, добавьте webhook в настройках репозитория: тип <code>application/json</code>, событие push.</p>
+<dl>
+  <dt>URL</dt>
+  <dd><code>{{ webhook_url }}</code></dd>
+  <dt>Секрет</dt>
+  <dd>
+    <details>
+      <summary>Показать</summary>
+      <code>{{ project.webhook_secret }}</code>
+    </details>
+  </dd>
+</dl>
+{% if needs_tunnel %}
+<p>GitHub не видит <code>localhost</code>: вместо него подставьте адрес туннеля.</p>
+{% endif %}
+
+<h2>Удаление</h2>
+<details>
+  <summary>Удалить проект</summary>
+  <p>Проект, история деплоев и логи сборки будут удалены без восстановления.</p>
+  <form method="post" action="/projects/{{ project.id }}/delete">
+    <input type="hidden" name="csrf_token" value="{{ request.session.csrf_token }}">
+    <button type="submit">Удалить {{ project.slug }}</button>
+  </form>
+</details>
+{% endblock %}

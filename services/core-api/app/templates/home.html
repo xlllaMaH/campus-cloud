@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+{% block content %}
+{% if not user %}
+<p>Подключите репозиторий GitHub и получите ссылку на работающее приложение.</p>
+<p><a href="/auth/login">Войти через GitHub</a></p>
+{% else %}
+<h1>Проекты</h1>
+<p><a href="/projects/new">Новый проект</a></p>
+{% if projects %}
+<table>
+  <thead>
+    <tr><th>Проект</th><th>Репозиторий</th><th>Адрес приложения</th></tr>
+  </thead>
+  <tbody>
+    {% for project in projects %}
+    <tr>
+      <td><a href="/projects/{{ project.id }}">{{ project.slug }}</a></td>
+      <td>{{ project.repo_full_name }}</td>
+      <td><a href="{{ app_url(project) }}">{{ app_url(project) }}</a></td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% else %}
+<p>Проектов пока нет.</p>
+{% endif %}
+{% endif %}
+{% endblock %}

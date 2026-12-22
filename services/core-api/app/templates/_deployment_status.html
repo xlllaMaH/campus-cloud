@@ -1,0 +1,13 @@
+{# Without hx-trigger in the final state, so the polling stops by itself. #}
+<div id="status"{% if not finished %} hx-get="/projects/{{ project.id }}/deployments/{{ deployment.id }}/status" hx-trigger="every 2s" hx-swap="outerHTML"{% endif %}>
+  <p>Статус: <strong>{{ deployment.status }}</strong></p>
+  {% if deployment.error %}
+  <p class="errors">{{ deployment.error }}</p>
+  {% endif %}
+  {% if log %}
+  <pre>
+{{ log }}</pre>
+  {% else %}
+  <p>Лог пока пуст.</p>
+  {% endif %}
+</div>

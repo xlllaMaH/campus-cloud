@@ -1,0 +1,75 @@
+:root {
+  color-scheme: light dark;
+  --line: #8884;
+}
+body {
+  max-width: 52rem;
+  margin: 0 auto;
+  padding: 0 1rem 3rem;
+  font: 16px/1.5 system-ui, sans-serif;
+}
+header {
+  display: flex;
+  gap: 1rem;
+  align-items: center;
+  padding: 0.75rem 0;
+  border-bottom: 1px solid var(--line);
+}
+.brand {
+  margin-right: auto;
+  font-weight: 600;
+}
+table {
+  width: 100%;
+  border-collapse: collapse;
+}
+th,
+td {
+  padding: 0.4rem 0.75rem 0.4rem 0;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+dt {
+  margin-top: 0.5rem;
+  font-weight: 600;
+}
+dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+label {
+  display: block;
+  margin-top: 0.75rem;
+}
+input,
+select,
+textarea {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 30rem;
+  padding: 0.35rem;
+  font: inherit;
+}
+input[type="hidden"] {
+  display: none;
+}
+button {
+  display: block;
+  margin-top: 0.75rem;
+  padding: 0.3rem 0.9rem;
+  font: inherit;
+}
+header button {
+  margin-top: 0;
+}
+.errors {
+  color: #c0392b;
+}
+pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  padding: 0.75rem;
+  border: 1px solid var(--line);
+  font-size: 0.85rem;
+}

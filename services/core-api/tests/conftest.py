@@ -4,12 +4,15 @@ The database is `paas_test` on localhost:5433, with the password from the reposi
 TEST_DATABASE_URL overrides it.
 """
 
+import json
 import os
+from base64 import b64encode
 from pathlib import Path
 
 import asyncpg
 import pytest
 from cryptography.fernet import Fernet
+from itsdangerous import TimestampSigner
 from sqlalchemy import make_url, text
 
 ENV_FILE = Path(__file__).parents[3] / ".env"
@@ -37,6 +40,8 @@ os.environ.update(
     INTERNAL_TOKEN="test-token",
     SESSION_SECRET="test-session-secret",
     ENCRYPTION_KEY=Fernet.generate_key().decode(),
+    ALLOWED_GITHUB_LOGINS="alice,bob",
+    PUBLIC_URL="http://localhost:8000",
 )
 
 
@@ -87,3 +92,34 @@ async def client(database):
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         yield client
+
+
+CSRF_TOKEN = "test-csrf-token"
+
+
+@pytest.fixture
+def login(client):
+    """Sign the session cookie the way SessionMiddleware does, without going to GitHub."""
+
+    def log_in(user) -> None:
+        data = b64encode(json.dumps({"user_id": str(user.id), "csrf_token": CSRF_TOKEN}).encode())
+        cookie = TimestampSigner("test-session-secret").sign(data).decode()
+        client.cookies.clear()
+        client.cookies.set("paas_session", cookie)
+
+    return log_in
+
+
+@pytest.fixture(autouse=True)
+def gateway_calls(monkeypatch):
+    """The gateway is not running in tests; the calls made to it are recorded."""
+    from app.services import gateway
+
+    calls = []
+
+    async def request(method: str, path: str) -> str:
+        calls.append((method, path))
+        return ""
+
+    monkeypatch.setattr(gateway, "_request", request)
+    return calls
