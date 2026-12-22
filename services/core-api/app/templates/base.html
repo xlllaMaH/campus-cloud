@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Campus Cloud</title>
+</head>
+<body>
+  <header>
+    <a href="/">Campus Cloud</a>
+    {% if user %}
+    <span>{{ user.login }}</span>
+    <form method="post" action="/auth/logout">
+      <input type="hidden" name="csrf_token" value="{{ request.session.csrf_token }}">
+      <button type="submit">Выйти</button>
+    </form>
+    {% endif %}
+  </header>
+  <main>
+    {% block content %}{% endblock %}
+  </main>
+</body>
+</html>

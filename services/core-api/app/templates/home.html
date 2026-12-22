@@ -1,0 +1,6 @@
+{% extends "base.html" %}
+{% block content %}
+{% if not user %}
+<p><a href="/auth/login">Войти через GitHub</a></p>
+{% endif %}
+{% endblock %}
