@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
+	"strings"
+	"time"
 
 	amqp "github.com/rabbitmq/amqp091-go"
 )
@@ -47,12 +50,85 @@ func (b *builder) run(ctx context.Context, j job) error {
 	if err := b.core.sendStatus(ctx, j.DeploymentID, statusUpdate{Status: "building"}); err != nil {
 		return err
 	}
+
 	logs := newLogSender(ctx, b.core, j.DeploymentID)
-	fmt.Fprintln(logs, "Build is not implemented yet")
+	update := statusUpdate{Status: "ready", Image: j.image(b.cfg.registry)}
+	// One time limit for fetch, build and push together.
+	buildCtx, cancel := context.WithTimeout(ctx, b.cfg.buildTimeout)
+	defer cancel()
+	if err := b.build(buildCtx, j, logs); err != nil {
+		if errors.Is(buildCtx.Err(), context.DeadlineExceeded) {
+			err = fmt.Errorf("build timed out after %s", shortDuration(b.cfg.buildTimeout))
+		}
+		update = statusUpdate{Status: "failed", Error: err.Error()}
+		fmt.Fprintln(logs, "Build failed:", err)
+	}
 	// The whole log has to arrive before the final status.
 	logs.Close()
+	// The service is stopping: the job will be built again, so report nothing.
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return b.core.sendStatus(ctx, j.DeploymentID, update)
+}
 
-	return b.core.sendStatus(ctx, j.DeploymentID, statusUpdate{Status: "failed", Error: "not implemented"})
+// build clones the repository, builds the image and publishes it. The text of a
+// returned error is the short reason shown to the user; details are in the log.
+func (b *builder) build(ctx context.Context, j job, logs io.Writer) error {
+	w, err := newWorkspace(logs)
+	if err != nil {
+		fmt.Fprintln(logs, err)
+		return errors.New("cannot create a temporary directory")
+	}
+	defer w.remove()
+
+	if err := fetch(ctx, w, j); err != nil {
+		fmt.Fprintln(logs, err)
+		return errors.New("git fetch failed")
+	}
+	file, dir, err := findDockerfile(w.repo, j.Dockerfile)
+	if err != nil {
+		return err
+	}
+	image := j.image(b.cfg.registry)
+	// provenance=false: push a plain image instead of an image index with attestations.
+	if err := w.run(ctx, "docker", "build", "--progress=plain", "--provenance=false", "-t", image, "-f", file, dir); err != nil {
+		fmt.Fprintln(logs, err)
+		return errors.New("docker build failed")
+	}
+	if err := w.run(ctx, "docker", "push", image); err != nil {
+		fmt.Fprintln(logs, err)
+		return errors.New("docker push failed")
+	}
+	return nil
+}
+
+// fetch downloads exactly the requested commit, without history.
+func fetch(ctx context.Context, w *workspace, j job) error {
+	steps := [][]string{
+		{"init", "--quiet"},
+		{"remote", "add", "origin", j.RepositoryURL},
+		{"fetch", "--depth", "1", "origin", j.CommitSHA},
+		{"checkout", "--quiet", "FETCH_HEAD"},
+	}
+	for _, args := range steps {
+		if err := w.run(ctx, "git", args...); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// shortDuration prints 10m instead of 10m0s.
+func shortDuration(d time.Duration) string {
+	s := d.String()
+	if strings.HasSuffix(s, "m0s") {
+		s = strings.TrimSuffix(s, "0s")
+	}
+	if strings.HasSuffix(s, "h0m") {
+		s = strings.TrimSuffix(s, "0m")
+	}
+	return s
 }
 
 // ack removes a finished job from the queue.

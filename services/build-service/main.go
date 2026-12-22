@@ -65,6 +65,7 @@ func main() {
 	defer stop()
 
 	slog.Info("build-service started", "registry", cfg.registry, "build_timeout", cfg.buildTimeout)
+	removeOldWorkspaces()
 	b := &builder{cfg: cfg, core: newCoreClient(cfg.coreURL, cfg.token)}
 	consume(ctx, cfg.rabbitURL, b.handle)
 	slog.Info("build-service stopped")

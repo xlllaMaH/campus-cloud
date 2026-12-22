@@ -2,6 +2,8 @@ package main
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -66,5 +68,51 @@ func TestParseJobInvalid(t *testing.T) {
 	}
 	if _, err := parseJob([]byte("not json")); err == nil {
 		t.Error("not json: accepted")
+	}
+}
+
+func TestFindDockerfile(t *testing.T) {
+	root := t.TempDir()
+	repo := filepath.Join(root, "repo")
+	outside := filepath.Join(root, "outside")
+	for _, dir := range []string{filepath.Join(repo, "app"), outside} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, file := range []string{filepath.Join(repo, "app", "Dockerfile"), filepath.Join(outside, "Dockerfile")} {
+		if err := os.WriteFile(file, []byte("FROM scratch\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	links := map[string]string{
+		"inner":          "app",
+		"file-escape":    filepath.Join(outside, "Dockerfile"),
+		"dir-escape":     outside,
+		"app/up":         "../..",
+		"outside-return": filepath.Join(outside, "back"),
+	}
+	links["../outside/back"] = filepath.Join(repo, "app", "Dockerfile")
+	for name, target := range links {
+		if err := os.Symlink(target, filepath.Join(repo, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	cases := map[string]error{
+		"app/Dockerfile":             nil,
+		"inner/Dockerfile":           nil,
+		"missing/Dockerfile":         errNoDockerfile,
+		"app":                        errNoDockerfile,
+		"file-escape":                errOutsideRepository,
+		"dir-escape/Dockerfile":      errOutsideRepository,
+		"dir-escape/back":            errOutsideRepository,
+		"app/up/outside/Dockerfile":  errOutsideRepository,
+		"app/up/repo/app/Dockerfile": nil,
+	}
+	for path, want := range cases {
+		if _, _, err := findDockerfile(repo, path); err != want {
+			t.Errorf("%s: error = %v, want %v", path, err, want)
+		}
 	}
 }

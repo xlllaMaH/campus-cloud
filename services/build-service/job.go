@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -70,4 +72,41 @@ func validDockerfilePath(path string) bool {
 // image is the name the built image is published under.
 func (j job) image(registry string) string {
 	return registry + "/" + j.Slug + ":" + j.CommitSHA[:12]
+}
+
+var (
+	errNoDockerfile      = errors.New("Dockerfile not found")
+	errOutsideRepository = errors.New("Dockerfile is outside the repository")
+)
+
+// findDockerfile returns the real paths of the Dockerfile and of the build
+// context (its directory). A repository may contain symbolic links pointing
+// anywhere, so both are checked after the links are resolved.
+func findDockerfile(repo, path string) (file, dir string, err error) {
+	repo, err = filepath.EvalSymlinks(repo)
+	if err != nil {
+		return "", "", err
+	}
+	full := filepath.Join(repo, path)
+	file, err = filepath.EvalSymlinks(full)
+	if err != nil {
+		return "", "", errNoDockerfile
+	}
+	dir, err = filepath.EvalSymlinks(filepath.Dir(full))
+	if err != nil {
+		return "", "", errNoDockerfile
+	}
+	if !inside(repo, file) || !inside(repo, dir) {
+		return "", "", errOutsideRepository
+	}
+	info, err := os.Stat(file)
+	if err != nil || !info.Mode().IsRegular() {
+		return "", "", errNoDockerfile
+	}
+	return file, dir, nil
+}
+
+func inside(root, path string) bool {
+	rel, err := filepath.Rel(root, path)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, "../")
 }
