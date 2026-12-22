@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import settings
 from app.crypto import decrypt, decrypt_env, encrypt_env
 from app.models import Project, User
-from app.services import github
+from app.services import gateway, github
 
 SLUG = re.compile(r"[a-z][a-z0-9-]{1,30}")
 RESERVED_SLUGS = {"www", "api", "admin"}
@@ -184,3 +184,19 @@ async def update_settings(session: AsyncSession, project: Project, form: Setting
     for name, value in _settings_values(form).items():
         setattr(project, name, value)
     await session.commit()
+
+
+async def delete_project(session: AsyncSession, project: Project) -> bool:
+    """Delete the project with its history, then stop its containers.
+
+    The database goes first, so the gateway cannot start the application again. Returns False if
+    the gateway did not confirm: the container then stays until it is stopped as idle.
+    """
+    slug = project.slug
+    await session.delete(project)
+    await session.commit()
+    try:
+        await gateway.delete_project(slug)
+    except gateway.GatewayUnavailable:
+        return False
+    return True

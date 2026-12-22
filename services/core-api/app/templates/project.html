@@ -32,6 +32,16 @@
 <p>Деплоев пока нет.</p>
 {% endif %}
 
+<h2>Логи приложения</h2>
+{% if app_log is none %}
+<p>Логи временно недоступны.</p>
+{% elif app_log %}
+<pre>
+{{ app_log }}</pre>
+{% else %}
+<p>Логов нет: приложение ещё не запускалось или остановлено после простоя.</p>
+{% endif %}
+
 <h2>Настройки</h2>
 <p>Изменения применятся со следующего деплоя.</p>
 {% include "_errors.html" %}
@@ -57,4 +67,14 @@
 {% if needs_tunnel %}
 <p>GitHub не видит <code>localhost</code>: вместо него подставьте адрес туннеля.</p>
 {% endif %}
+
+<h2>Удаление</h2>
+<details>
+  <summary>Удалить проект</summary>
+  <p>Проект, история деплоев и логи сборки будут удалены без восстановления.</p>
+  <form method="post" action="/projects/{{ project.id }}/delete">
+    <input type="hidden" name="csrf_token" value="{{ request.session.csrf_token }}">
+    <button type="submit">Удалить {{ project.slug }}</button>
+  </form>
+</details>
 {% endblock %}

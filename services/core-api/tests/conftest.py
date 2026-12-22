@@ -108,3 +108,18 @@ def login(client):
         client.cookies.set("paas_session", cookie)
 
     return log_in
+
+
+@pytest.fixture(autouse=True)
+def gateway_calls(monkeypatch):
+    """The gateway is not running in tests; the calls made to it are recorded."""
+    from app.services import gateway
+
+    calls = []
+
+    async def request(method: str, path: str) -> str:
+        calls.append((method, path))
+        return ""
+
+    monkeypatch.setattr(gateway, "_request", request)
+    return calls

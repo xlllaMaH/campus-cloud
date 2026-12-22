@@ -106,3 +106,21 @@ async def test_deployment_page_is_only_for_the_owner(client, session, login, use
             response = await client.get(path)
             assert response.status_code == 404
             assert "secret" not in response.text
+
+
+async def test_project_can_be_deleted_only_by_the_owner(
+    client, session, login, users_and_project, gateway_calls
+):
+    alice, bob, project = users_and_project
+    url = f"/projects/{project.id}/delete"
+    count = select(func.count()).select_from(Project)
+
+    login(bob)
+    assert (await client.post(url, data={"csrf_token": CSRF_TOKEN})).status_code == 404
+    assert await session.scalar(count) == 1
+    assert gateway_calls == []
+
+    login(alice)
+    assert (await client.post(url, data={"csrf_token": CSRF_TOKEN})).status_code == 303
+    assert await session.scalar(count) == 0
+    assert gateway_calls == [("DELETE", "/internal/projects/alice-app")]

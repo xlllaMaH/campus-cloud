@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, Form, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
 from app.models import FINAL_STATUSES, Deployment, Project, User
-from app.services import deployments, projects
+from app.services import deployments, gateway, projects
 from app.web import csrf
 from app.web.auth import Session, optional_user, require_user
 from app.web.errors import PageError
@@ -91,6 +91,10 @@ async def _project_page(
     errors: list[str] | None = None,
 ) -> HTMLResponse:
     webhook_url = projects.webhook_url()
+    try:
+        app_log = await gateway.app_logs(project.slug)
+    except gateway.GatewayUnavailable:
+        app_log = None
     context = {
         "user": user,
         "project": project,
@@ -100,6 +104,7 @@ async def _project_page(
         "form": form or projects.current_settings(project),
         "errors": errors,
         "deployments": await deployments.history(session, project),
+        "app_log": app_log,
     }
     return templates.TemplateResponse(
         request, "project.html", context, status_code=422 if errors else 200
@@ -141,6 +146,17 @@ async def update_settings(
     except projects.FormError as error:
         return await _project_page(request, session, user, project, form, error.messages)
     return RedirectResponse(f"/projects/{project.id}", status_code=303)
+
+
+@router.post("/projects/{project_id}/delete", dependencies=[Depends(csrf.require_csrf)])
+async def delete_project(
+    request: Request, session: Session, user: CurrentUser, project: OwnedProject
+) -> Response:
+    slug = project.slug
+    if await projects.delete_project(session, project):
+        return RedirectResponse("/", status_code=303)
+    context = {"user": user, "slug": slug}
+    return templates.TemplateResponse(request, "project_deleted.html", context)
 
 
 async def owned_deployment(
