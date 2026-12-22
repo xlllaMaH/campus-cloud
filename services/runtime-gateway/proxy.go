@@ -4,8 +4,11 @@ import (
 	"errors"
 	"fmt"
 	"html"
+	"log"
 	"net"
 	"net/http"
+	"net/http/httputil"
+	"net/url"
 	"regexp"
 	"strings"
 )
@@ -38,7 +41,7 @@ func notFoundPage(w http.ResponseWriter) {
 	errorPage(w, http.StatusNotFound, "Приложение не найдено", "Проверьте адрес.")
 }
 
-func publicHandler(baseDomain string, core *coreClient) http.Handler {
+func publicHandler(baseDomain string, core *coreClient, apps *Manager) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		slug, ok := slugFromHost(r.Host, baseDomain)
 		if !ok {
@@ -55,7 +58,39 @@ func publicHandler(baseDomain string, core *coreClient) http.Handler {
 		case err != nil:
 			errorPage(w, http.StatusServiceUnavailable, "Сервис временно недоступен", "Попробуйте через несколько секунд.")
 		default:
-			fmt.Fprintln(w, info.DeploymentID)
+			serveApp(w, r, apps, info)
 		}
 	})
+}
+
+func serveApp(w http.ResponseWriter, r *http.Request, apps *Manager, info runtimeInfo) {
+	// The first request waits here while the container starts.
+	addr, err := apps.Acquire(r.Context(), info)
+	switch {
+	case r.Context().Err() != nil: // the browser is gone, nobody to answer
+	case errors.Is(err, errBusy):
+		errorPage(w, http.StatusServiceUnavailable, "Слишком много запущенных приложений", "Подождите, пока одно из них уснёт, и обновите страницу.")
+	case err != nil:
+		errorPage(w, http.StatusServiceUnavailable, "Не удалось запустить приложение", "Причину смотрите в логах проекта в панели. Приложение должно слушать 0.0.0.0 и порт из настроек проекта.")
+	default:
+		proxyTo(addr).ServeHTTP(w, r)
+	}
+}
+
+// proxyTo forwards a request to a container. WebSockets work too: ServeHTTP returns when they close.
+func proxyTo(addr string) *httputil.ReverseProxy {
+	return &httputil.ReverseProxy{
+		Rewrite: func(pr *httputil.ProxyRequest) {
+			pr.SetURL(&url.URL{Scheme: "http", Host: addr})
+			pr.Out.Host = pr.In.Host // the app sees the public address
+			pr.SetXForwarded()
+		},
+		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+			if r.Context().Err() != nil {
+				return
+			}
+			log.Printf("proxy %s: %v", addr, err)
+			errorPage(w, http.StatusBadGateway, "Приложение не отвечает", "Обновите страницу через несколько секунд.")
+		},
+	}
 }

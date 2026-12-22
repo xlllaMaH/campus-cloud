@@ -61,8 +61,15 @@ func main() {
 		log.Fatal(err)
 	}
 
+	docker, err := newDockerRuntime(cfg.appsNetwork)
+	if err != nil {
+		log.Fatal(err)
+	}
+	core := newCoreClient(cfg.coreURL, cfg.internalToken)
+	apps := newManager(docker, cfg.startTimeout, cfg.maxActive)
+
 	// No read or write timeouts: proxied requests and WebSockets may live for a long time.
-	public := &http.Server{Addr: ":8080", Handler: publicHandler(cfg.baseDomain, newCoreClient(cfg.coreURL, cfg.internalToken)), ReadHeaderTimeout: 10 * time.Second}
+	public := &http.Server{Addr: ":8080", Handler: publicHandler(cfg.baseDomain, core, apps), ReadHeaderTimeout: 10 * time.Second}
 	internal := &http.Server{Addr: ":8081", Handler: internalHandler(cfg.internalToken), ReadHeaderTimeout: 10 * time.Second}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
