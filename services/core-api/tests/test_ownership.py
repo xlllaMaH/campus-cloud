@@ -37,7 +37,7 @@ async def test_project_page_is_only_for_the_owner(client, login, users_and_proje
     login(alice)
     response = await client.get(f"/projects/{project.id}")
     assert response.status_code == 200
-    assert "alice-webhook-secret" in response.text
+    assert "alice-env-value" in response.text
 
     login(bob)
     for project_id in (project.id, uuid.uuid4(), "not-a-uuid"):

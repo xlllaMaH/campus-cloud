@@ -1,7 +1,6 @@
 """HTML pages of the dashboard."""
 
 from typing import Annotated
-from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, Form, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
@@ -89,8 +88,8 @@ async def _project_page(
     project: Project,
     form: projects.SettingsForm | None = None,
     errors: list[str] | None = None,
+    deploy_error: str | None = None,
 ) -> HTMLResponse:
-    webhook_url = projects.webhook_url()
     try:
         app_log = await gateway.app_logs(project.slug)
     except gateway.GatewayUnavailable:
@@ -98,17 +97,14 @@ async def _project_page(
     context = {
         "user": user,
         "project": project,
-        "webhook_url": webhook_url,
-        # GitHub cannot reach this computer without a tunnel.
-        "needs_tunnel": urlsplit(webhook_url).hostname in ("localhost", "127.0.0.1"),
         "form": form or projects.current_settings(project),
         "errors": errors,
+        "deploy_error": deploy_error,
         "deployments": await deployments.history(session, project),
         "app_log": app_log,
     }
-    return templates.TemplateResponse(
-        request, "project.html", context, status_code=422 if errors else 200
-    )
+    status_code = 422 if errors else 409 if deploy_error else 200
+    return templates.TemplateResponse(request, "project.html", context, status_code=status_code)
 
 
 @router.get("/projects/{project_id}")
@@ -119,9 +115,14 @@ async def project_page(
 
 
 @router.post("/projects/{project_id}/deploy", dependencies=[Depends(csrf.require_csrf)])
-async def deploy(session: Session, user: CurrentUser, project: OwnedProject) -> RedirectResponse:
+async def deploy(
+    request: Request, session: Session, user: CurrentUser, project: OwnedProject
+) -> Response:
     try:
         await deployments.deploy_latest(session, user, project)
+    except deployments.DeployInProgress:
+        message = "Предыдущий деплой ещё не завершён. Дождитесь его окончания."
+        return await _project_page(request, session, user, project, deploy_error=message)
     except deployments.NothingToDeploy:
         message = (
             "Не удалось прочитать последний коммит. Репозиторий должен быть публичным и не пустым."

@@ -15,6 +15,7 @@ from app.db import engine
 from app.internal import routes as internal
 from app.publisher import run_publisher
 from app.services import github
+from app.watchdog import run_watchdog
 from app.web import auth, pages
 from app.web.errors import PageError
 from app.web.templating import templates
@@ -28,11 +29,12 @@ CONTENT_SECURITY_POLICY = "default-src 'self'; frame-ancestors 'none'"
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    publisher = asyncio.create_task(run_publisher())
+    tasks = [asyncio.create_task(run_publisher()), asyncio.create_task(run_watchdog())]
     yield
-    publisher.cancel()
-    with contextlib.suppress(asyncio.CancelledError):
-        await publisher
+    for task in tasks:
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
 
 
 app = FastAPI(lifespan=lifespan, title="core-api", docs_url=None, redoc_url=None, openapi_url=None)

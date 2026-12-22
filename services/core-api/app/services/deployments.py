@@ -2,8 +2,9 @@
 
 import uuid
 from collections.abc import Sequence
+from datetime import timedelta
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -13,6 +14,9 @@ from app.services import github
 from app.services.projects import ProjectNotFound
 
 LOG_TAIL_BYTES = 200 * 1024
+# Longer than BUILD_TIMEOUT of build-service, with room for waiting in the queue.
+STALE_AFTER = timedelta(minutes=20)
+STALE_ERROR = "Сборка не ответила за 20 минут. Запустите Deploy ещё раз."
 
 
 class DeploymentNotFound(Exception):
@@ -24,6 +28,10 @@ class DeploymentFinished(Exception):
 
 
 class NoReadyDeployment(Exception):
+    pass
+
+
+class DeployInProgress(Exception):
     pass
 
 
@@ -45,6 +53,16 @@ async def deploy_latest(session: AsyncSession, user: User, project: Project) -> 
         raise NothingToDeploy
     # The branch may have been renamed; webhooks and the next deploy need the current one.
     project.default_branch = repository.default_branch
+    # The lock on the project makes a double click wait here, so only one of the two passes.
+    await session.execute(select(Project.id).where(Project.id == project.id).with_for_update())
+    unfinished = await session.scalar(
+        select(Deployment.id)
+        .where(Deployment.project_id == project.id, Deployment.status.not_in(FINAL_STATUSES))
+        .limit(1)
+    )
+    if unfinished is not None:
+        await session.commit()
+        raise DeployInProgress
     deployment = Deployment(project_id=project.id, commit_sha=sha)
     session.add(deployment)
     await session.commit()
@@ -90,6 +108,25 @@ async def log_tail(session: AsyncSession, deployment: Deployment) -> str:
     text = "".join(await session.scalars(query))
     # The cut may split a character; the broken half is dropped.
     return text.encode()[-LOG_TAIL_BYTES:].decode(errors="ignore")
+
+
+async def fail_stale(session: AsyncSession) -> Sequence[uuid.UUID]:
+    """Give up on deployments that no builder is going to finish.
+
+    Time counts from the start of the build, or from creation while still queued. A status that
+    arrives later gets 409, and the sender drops the job.
+    """
+    since = func.coalesce(Deployment.started_at, Deployment.created_at)
+    ids = (
+        await session.scalars(
+            update(Deployment)
+            .where(Deployment.status.not_in(FINAL_STATUSES), since < func.now() - STALE_AFTER)
+            .values(status=Status.FAILED, error=STALE_ERROR, finished_at=func.now())
+            .returning(Deployment.id)
+        )
+    ).all()
+    await session.commit()
+    return ids
 
 
 def _clean(text: str) -> str:
