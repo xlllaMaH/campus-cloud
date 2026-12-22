@@ -1,0 +1,96 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"html"
+	"log"
+	"net"
+	"net/http"
+	"net/http/httputil"
+	"net/url"
+	"regexp"
+	"strings"
+)
+
+// Same rule as in the contract.
+var slugRe = regexp.MustCompile(`^[a-z][a-z0-9-]{1,30}$`)
+
+// slugFromHost turns "hello.localhost:8080" into "hello".
+func slugFromHost(host, baseDomain string) (string, bool) {
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	slug, ok := strings.CutSuffix(strings.ToLower(host), "."+strings.ToLower(baseDomain))
+	if !ok || !slugRe.MatchString(slug) {
+		return "", false
+	}
+	return slug, true
+}
+
+// errorPage sends a small human readable page.
+func errorPage(w http.ResponseWriter, status int, title, text string) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	fmt.Fprintf(w, "<!doctype html>\n<meta charset=\"utf-8\">\n<title>%[1]s</title>\n<h1>%[1]s</h1>\n<p>%[2]s</p>\n",
+		html.EscapeString(title), html.EscapeString(text))
+}
+
+func notFoundPage(w http.ResponseWriter) {
+	errorPage(w, http.StatusNotFound, "Приложение не найдено", "Проверьте адрес.")
+}
+
+func publicHandler(baseDomain string, core *coreClient, apps *Manager) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		slug, ok := slugFromHost(r.Host, baseDomain)
+		if !ok {
+			notFoundPage(w)
+			return
+		}
+
+		info, err := core.runtime(slug)
+		switch {
+		case errors.Is(err, errProjectNotFound):
+			notFoundPage(w)
+		case errors.Is(err, errNoDeployment):
+			errorPage(w, http.StatusConflict, "Ещё не задеплоено", "У проекта пока нет успешного деплоя. Запустите Deploy в панели.")
+		case err != nil:
+			errorPage(w, http.StatusServiceUnavailable, "Сервис временно недоступен", "Попробуйте через несколько секунд.")
+		default:
+			serveApp(w, r, apps, info)
+		}
+	})
+}
+
+func serveApp(w http.ResponseWriter, r *http.Request, apps *Manager, info runtimeInfo) {
+	// The first request waits here while the container starts.
+	addr, err := apps.Acquire(r.Context(), info)
+	switch {
+	case r.Context().Err() != nil: // the browser is gone, nobody to answer
+	case errors.Is(err, errBusy):
+		errorPage(w, http.StatusServiceUnavailable, "Слишком много запущенных приложений", "Подождите, пока одно из них уснёт, и обновите страницу.")
+	case err != nil:
+		errorPage(w, http.StatusServiceUnavailable, "Не удалось запустить приложение", "Причину смотрите в логах проекта в панели. Приложение должно слушать 0.0.0.0 и порт из настроек проекта.")
+	default:
+		proxyTo(addr).ServeHTTP(w, r)
+	}
+}
+
+// proxyTo forwards a request to a container. WebSockets work too: ServeHTTP returns when they close.
+func proxyTo(addr string) *httputil.ReverseProxy {
+	return &httputil.ReverseProxy{
+		Rewrite: func(pr *httputil.ProxyRequest) {
+			pr.SetURL(&url.URL{Scheme: "http", Host: addr})
+			pr.Out.Host = pr.In.Host // the app sees the public address
+			pr.SetXForwarded()
+		},
+		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+			if r.Context().Err() != nil {
+				return
+			}
+			log.Printf("proxy %s: %v", addr, err)
+			errorPage(w, http.StatusBadGateway, "Приложение не отвечает", "Обновите страницу через несколько секунд.")
+		},
+	}
+}
