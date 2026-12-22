@@ -52,6 +52,12 @@ func publicHandler(baseDomain string, core *coreClient, apps *Manager) http.Hand
 		info, err := core.runtime(slug)
 		switch {
 		case errors.Is(err, errProjectNotFound):
+			// The gateway may have missed the DELETE call, for example while it was down.
+			if apps.Known(slug) {
+				if err := apps.Delete(r.Context(), slug); err != nil {
+					log.Printf("%s: delete: %v", slug, err)
+				}
+			}
 			notFoundPage(w)
 		case errors.Is(err, errNoDeployment):
 			errorPage(w, http.StatusConflict, "Ещё не задеплоено", "У проекта пока нет успешного деплоя. Запустите Deploy в панели.")
@@ -74,6 +80,8 @@ func serveApp(w http.ResponseWriter, r *http.Request, apps *Manager, info runtim
 	addr, release, err := apps.Acquire(r.Context(), info)
 	switch {
 	case r.Context().Err() != nil: // the browser is gone, nobody to answer
+	case errors.Is(err, errProjectNotFound): // deleted while this request was waiting
+		notFoundPage(w)
 	case errors.Is(err, errBusy):
 		errorPage(w, http.StatusServiceUnavailable, "Слишком много запущенных приложений", "Подождите, пока одно из них уснёт, и обновите страницу.")
 	case err != nil:

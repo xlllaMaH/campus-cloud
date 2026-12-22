@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -26,9 +27,10 @@ var (
 
 // operation is a long Docker action on one app. Only one runs at a time, the others wait for done.
 type operation struct {
-	start bool // a start leaves the current version alone, so it keeps serving meanwhile
-	done  chan struct{}
-	err   error // read only after done is closed
+	start  bool // a start leaves the current version alone, so it keeps serving meanwhile
+	remove bool // the project is being deleted
+	done   chan struct{}
+	err    error // read only after done is closed
 }
 
 // app is the state of one slug. All fields are guarded by Manager.mu.
@@ -127,6 +129,10 @@ func (m *Manager) Acquire(ctx context.Context, info runtimeInfo) (string, func()
 
 		select {
 		case <-op.done:
+			// Do not start a deleted project again.
+			if op.remove {
+				return "", nil, errProjectNotFound
+			}
 			if op.err != nil {
 				return "", nil, op.err
 			}
@@ -196,7 +202,6 @@ func (m *Manager) start(a *app, op *operation, info runtimeInfo, wake, old *appC
 	}
 
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	if failed {
 		a.failedDeployment, a.failedAt = info.DeploymentID, time.Now()
 	} else if wake == nil {
@@ -208,10 +213,18 @@ func (m *Manager) start(a *app, op *operation, info runtimeInfo, wake, old *appC
 	op.err = err
 	a.op = nil
 	close(op.done)
+	m.mu.Unlock()
+
+	// Only now, when requests already go to the new version: removing takes a few seconds.
+	if err == nil && old != nil && old.ID != c.ID {
+		ctx, cancel := context.WithTimeout(context.Background(), dockerTimeout)
+		defer cancel()
+		m.remove(ctx, *old)
+	}
 }
 
 // launch reuses the container of this deployment or creates one, and waits until it is ready.
-// The old container is removed only after that.
+// The old container is left alone: it serves requests until the caller switches to the new one.
 func (m *Manager) launch(info runtimeInfo, old *appContainer, retry bool) (appContainer, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), pullTimeout)
 	defer cancel()
@@ -242,14 +255,7 @@ func (m *Manager) launch(info runtimeInfo, old *appContainer, retry bool) (appCo
 		target = &c
 	}
 
-	c, err := m.run(*target)
-	if err != nil {
-		return appContainer{}, err
-	}
-	if old != nil && old.ID != c.ID {
-		m.remove(ctx, *old)
-	}
-	return c, nil
+	return m.run(*target)
 }
 
 // run starts a container and waits until it answers. A container that does not is stopped,
@@ -374,6 +380,65 @@ func (m *Manager) Check(slug string) {
 		log.Printf("%s: container %s is not running", slug, seen.Name)
 		a.cur = asleep(*seen)
 	}
+}
+
+// Known reports whether the gateway may still have containers of this slug.
+func (m *Manager) Known(slug string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	a := m.apps[slug]
+	return a != nil && (a.cur != nil || a.failedDeployment != "")
+}
+
+// Delete removes all containers of a project. It waits for a running operation first,
+// otherwise a start in progress would leave a container behind.
+func (m *Manager) Delete(ctx context.Context, slug string) error {
+	var a *app
+	var op *operation
+	for op == nil {
+		m.mu.Lock()
+		a = m.app(slug)
+		busy := a.op
+		if busy == nil {
+			op = &operation{remove: true, done: make(chan struct{})}
+			a.op = op
+		}
+		m.mu.Unlock()
+		if busy != nil {
+			select {
+			case <-busy.done:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+	}
+
+	// Not ctx: a disconnected caller must not leave the job half done.
+	dockerCtx, cancel := context.WithTimeout(context.Background(), dockerTimeout)
+	defer cancel()
+	containers, err := m.rt.List(dockerCtx, slug)
+	for _, c := range containers {
+		err = errors.Join(err, m.rt.Remove(dockerCtx, c.ID))
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err == nil {
+		a.cur, a.failedDeployment = nil, ""
+	}
+	a.op = nil
+	close(op.done)
+	return err
+}
+
+// Logs writes the logs of the newest version, even of one that failed to start.
+// Nothing is written if there is no container.
+func (m *Manager) Logs(ctx context.Context, slug string, tail int, w io.Writer) error {
+	containers, err := m.rt.List(ctx, slug)
+	if err != nil || len(containers) == 0 {
+		return err
+	}
+	return m.rt.Logs(ctx, containers[len(containers)-1].ID, tail, w) // the list is oldest first
 }
 
 // Recover takes over the containers left from the previous run of the gateway.

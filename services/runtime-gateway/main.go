@@ -70,7 +70,7 @@ func main() {
 
 	// No read or write timeouts: proxied requests and WebSockets may live for a long time.
 	public := &http.Server{Addr: ":8080", Handler: publicHandler(cfg.baseDomain, core, apps), ReadHeaderTimeout: 10 * time.Second}
-	internal := &http.Server{Addr: ":8081", Handler: internalHandler(cfg.internalToken), ReadHeaderTimeout: 10 * time.Second}
+	internal := &http.Server{Addr: ":8081", Handler: internalHandler(cfg.internalToken, core, apps), ReadHeaderTimeout: 10 * time.Second}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
