@@ -74,14 +74,14 @@ var testInfo = runtimeInfo{ProjectID: "p1", Slug: "hello", DeploymentID: "111111
 
 func TestParallelRequestsStartOnce(t *testing.T) {
 	rt := &fakeRuntime{}
-	m := newManager(rt, time.Second, 5)
+	m := newManager(rt, time.Second, time.Minute, 5)
 	ready := make(chan struct{})
 	m.probe = func(context.Context, appContainer) error { <-ready; return nil }
 
 	// The first request disconnects while the app is still starting.
 	ctx, cancel := context.WithCancel(context.Background())
 	first := make(chan error)
-	go func() { _, err := m.Acquire(ctx, testInfo); first <- err }()
+	go func() { _, _, err := m.Acquire(ctx, testInfo); first <- err }()
 	for rt.created.Load() == 0 {
 		time.Sleep(time.Millisecond)
 	}
@@ -95,7 +95,7 @@ func TestParallelRequestsStartOnce(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if _, err := m.Acquire(context.Background(), testInfo); err != nil {
+			if _, _, err := m.Acquire(context.Background(), testInfo); err != nil {
 				t.Error(err)
 			}
 		}()
@@ -104,5 +104,35 @@ func TestParallelRequestsStartOnce(t *testing.T) {
 	wg.Wait()
 	if n := rt.created.Load(); n != 1 {
 		t.Fatalf("created %d containers, want 1", n)
+	}
+}
+
+func TestIdleMonitorKeepsBusyContainer(t *testing.T) {
+	rt := &fakeRuntime{}
+	m := newManager(rt, time.Second, time.Nanosecond, 5)
+	m.probe = func(context.Context, appContainer) error { return nil }
+	running := func() bool {
+		ok, _ := rt.Running(context.Background(), containerName(testInfo.Slug, testInfo.DeploymentID))
+		return ok
+	}
+
+	_, release, err := m.Acquire(context.Background(), testInfo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(time.Millisecond)
+	m.stopIdle()
+	time.Sleep(10 * time.Millisecond)
+	if !running() {
+		t.Fatal("stopped during a request")
+	}
+
+	release()
+	time.Sleep(time.Millisecond)
+	m.stopIdle()
+	for deadline := time.Now().Add(time.Second); running(); time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("idle container was not stopped")
+		}
 	}
 }

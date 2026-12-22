@@ -1,13 +1,71 @@
 package main
 
 import (
+	"bytes"
 	"crypto/subtle"
+	"errors"
+	"log"
 	"net/http"
+	"strconv"
 )
 
+const (
+	defaultTail = 200
+	maxTail     = 5000
+)
+
+// parseTail reads the number of log lines from the query. A huge number becomes maxTail.
+func parseTail(value string) (int, bool) {
+	if value == "" {
+		return defaultTail, true
+	}
+	n, err := strconv.Atoi(value) // out of range still returns the closest int
+	if (err != nil && !errors.Is(err, strconv.ErrRange)) || n < 1 {
+		return 0, false
+	}
+	return min(n, maxTail), true
+}
+
 // internalHandler serves port 8081. The token is checked before routing, so every route is protected.
-func internalHandler(token string) http.Handler {
+func internalHandler(token string, core *coreClient, apps *Manager) http.Handler {
 	mux := http.NewServeMux()
+
+	mux.HandleFunc("GET /internal/projects/{slug}/logs", func(w http.ResponseWriter, r *http.Request) {
+		slug := r.PathValue("slug")
+		if !slugRe.MatchString(slug) {
+			http.NotFound(w, r)
+			return
+		}
+		tail, ok := parseTail(r.URL.Query().Get("tail"))
+		if !ok {
+			http.Error(w, "tail must be a positive number", http.StatusBadRequest)
+			return
+		}
+		// Collected first, so that an error can still change the status code.
+		var logs bytes.Buffer
+		if err := apps.Logs(r.Context(), slug, tail, &logs); err != nil {
+			log.Printf("%s: logs: %v", slug, err)
+			http.Error(w, "docker error", http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		_, _ = w.Write(logs.Bytes())
+	})
+
+	mux.HandleFunc("DELETE /internal/projects/{slug}", func(w http.ResponseWriter, r *http.Request) {
+		slug := r.PathValue("slug")
+		if !slugRe.MatchString(slug) {
+			http.NotFound(w, r)
+			return
+		}
+		core.forget(slug)
+		if err := apps.Delete(r.Context(), slug); err != nil {
+			log.Printf("%s: delete: %v", slug, err)
+			http.Error(w, "docker error", http.StatusInternalServerError)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		got := r.Header.Get("X-Internal-Token")
