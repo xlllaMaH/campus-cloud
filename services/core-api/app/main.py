@@ -2,9 +2,11 @@ import asyncio
 import contextlib
 import logging
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI, Request
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
+from fastapi.staticfiles import StaticFiles
 from sqlalchemy import text
 from starlette.middleware.sessions import SessionMiddleware
 
@@ -12,12 +14,16 @@ from app.config import settings
 from app.db import engine
 from app.internal import routes as internal
 from app.publisher import run_publisher
+from app.services import github
 from app.web import auth, pages
 from app.web.errors import PageError
 from app.web.templating import templates
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
 logger = logging.getLogger(__name__)
+
+# Only our own files may be loaded, and other sites cannot put the dashboard in a frame.
+CONTENT_SECURITY_POLICY = "default-src 'self'; frame-ancestors 'none'"
 
 
 @asynccontextmanager
@@ -38,6 +44,16 @@ app.add_middleware(
     same_site="lax",
     https_only=settings.public_url.startswith("https://"),
 )
+
+
+@app.middleware("http")
+async def security_headers(request: Request, call_next):
+    response = await call_next(request)
+    response.headers["Content-Security-Policy"] = CONTENT_SECURITY_POLICY
+    return response
+
+
+app.mount("/static", StaticFiles(directory=Path(__file__).parent / "static"), name="static")
 app.include_router(internal.router)
 app.include_router(auth.router)
 app.include_router(pages.router)
@@ -50,13 +66,27 @@ async def api_error(request: Request, error: internal.ApiError) -> JSONResponse:
 
 @app.exception_handler(PageError)
 async def page_error(request: Request, error: PageError) -> HTMLResponse:
-    return templates.TemplateResponse(
-        request, "error.html", {"message": error.message}, status_code=error.status_code
-    )
+    context = {"message": error.message, "relogin": error.relogin}
+    return templates.TemplateResponse(request, "error.html", context, status_code=error.status_code)
+
+
+@app.exception_handler(github.TokenRevoked)
+async def token_revoked(request: Request, error: github.TokenRevoked) -> HTMLResponse:
+    message = "GitHub больше не принимает доступ. Войдите заново."
+    return await page_error(request, PageError(403, message, relogin=True))
+
+
+@app.exception_handler(github.GitHubError)
+async def github_error(request: Request, error: github.GitHubError) -> HTMLResponse:
+    logger.warning("GitHub request failed: %s", error)
+    return await page_error(request, PageError(502, "GitHub не отвечает. Попробуйте ещё раз."))
 
 
 @app.exception_handler(auth.LoginRequired)
-async def login_required(request: Request, error: auth.LoginRequired) -> RedirectResponse:
+async def login_required(request: Request, error: auth.LoginRequired) -> Response:
+    # HTMX would put a followed redirect inside the page fragment, so ask for a full load.
+    if "HX-Request" in request.headers:
+        return Response(status_code=204, headers={"HX-Redirect": "/"})
     return RedirectResponse("/", status_code=303)
 
 

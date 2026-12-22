@@ -1,12 +1,18 @@
 """Deployment rules: status transitions and build logs."""
 
 import uuid
+from collections.abc import Sequence
 
 from sqlalchemy import delete, func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import FINAL_STATUSES, BuildLog, Deployment, Project, Status
+from app.crypto import decrypt
+from app.models import FINAL_STATUSES, BuildLog, Deployment, Project, Status, User
+from app.services import github
+from app.services.projects import ProjectNotFound
+
+LOG_TAIL_BYTES = 200 * 1024
 
 
 class DeploymentNotFound(Exception):
@@ -17,12 +23,73 @@ class DeploymentFinished(Exception):
     pass
 
 
-class ProjectNotFound(Exception):
-    pass
-
-
 class NoReadyDeployment(Exception):
     pass
+
+
+class NothingToDeploy(Exception):
+    """The repository or its default branch cannot be read."""
+
+
+async def deploy_latest(session: AsyncSession, user: User, project: Project) -> Deployment:
+    """Queue the last commit of the default branch; the publisher sends the job."""
+    token = decrypt(user.access_token)
+    try:
+        repository = await github.get_repository(token, project.repo_full_name)
+        sha = await github.latest_commit(token, repository.full_name, repository.default_branch)
+    except github.TokenRevoked:
+        raise
+    except github.GitHubError as error:
+        raise NothingToDeploy from error
+    if repository.private:
+        raise NothingToDeploy
+    # The branch may have been renamed; webhooks and the next deploy need the current one.
+    project.default_branch = repository.default_branch
+    deployment = Deployment(project_id=project.id, commit_sha=sha)
+    session.add(deployment)
+    await session.commit()
+    return deployment
+
+
+async def history(session: AsyncSession, project: Project) -> Sequence[Deployment]:
+    return (
+        await session.scalars(
+            select(Deployment)
+            .where(Deployment.project_id == project.id)
+            .order_by(Deployment.created_at.desc())
+            .limit(20)
+        )
+    ).all()
+
+
+async def get_deployment(session: AsyncSession, project: Project, deployment_id: str) -> Deployment:
+    """A deployment is looked up only inside a project the caller has already been checked for."""
+    try:
+        key = uuid.UUID(deployment_id)
+    except ValueError:
+        raise DeploymentNotFound from None
+    deployment = await session.scalar(
+        select(Deployment).where(Deployment.id == key, Deployment.project_id == project.id)
+    )
+    if deployment is None:
+        raise DeploymentNotFound
+    return deployment
+
+
+async def log_tail(session: AsyncSession, deployment: Deployment) -> str:
+    """The last LOG_TAIL_BYTES of the build log."""
+    # Bytes in this chunk and all newer ones; older chunks are not even read.
+    newer = func.sum(func.octet_length(BuildLog.chunk)).over(order_by=BuildLog.seq.desc())
+    size = func.octet_length(BuildLog.chunk)
+    chunks = (
+        select(BuildLog.seq, BuildLog.chunk, (newer - size).label("after"))
+        .where(BuildLog.deployment_id == deployment.id)
+        .subquery()
+    )
+    query = select(chunks.c.chunk).where(chunks.c.after < LOG_TAIL_BYTES).order_by(chunks.c.seq)
+    text = "".join(await session.scalars(query))
+    # The cut may split a character; the broken half is dropped.
+    return text.encode()[-LOG_TAIL_BYTES:].decode(errors="ignore")
 
 
 def _clean(text: str) -> str:

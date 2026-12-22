@@ -1,0 +1,7 @@
+<label for="port">Порт приложения</label>
+<input id="port" name="port" value="{{ form.port }}" inputmode="numeric" required>
+<label for="dockerfile_path">Путь к Dockerfile</label>
+<input id="dockerfile_path" name="dockerfile_path" value="{{ form.dockerfile_path }}" required>
+<label for="env">Переменные окружения, по одной <code>KEY=value</code> в строке</label>
+<textarea id="env" name="env" rows="6" spellcheck="false">
+{{ form.env }}</textarea>
