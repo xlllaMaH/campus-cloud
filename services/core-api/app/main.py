@@ -1,14 +1,21 @@
 import logging
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
 from app.db import engine
+from app.internal import routes as internal
 
 logger = logging.getLogger(__name__)
 
 app = FastAPI(title="core-api", docs_url=None, redoc_url=None, openapi_url=None)
+app.include_router(internal.router)
+
+
+@app.exception_handler(internal.ApiError)
+async def api_error(request: Request, error: internal.ApiError) -> JSONResponse:
+    return JSONResponse({"error": error.code}, status_code=error.status_code)
 
 
 @app.get("/health")
