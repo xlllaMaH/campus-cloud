@@ -1,0 +1,94 @@
+name: university-paas
+
+services:
+  postgres:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_USER: paas
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set in .env}
+      POSTGRES_DB: paas
+    ports: ["127.0.0.1:5433:5432"]
+    volumes: [pgdata:/var/lib/postgresql]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "paas"]
+      interval: 3s
+      retries: 20
+    networks: [internal]
+
+  rabbitmq:
+    image: rabbitmq:4-management-alpine
+    hostname: rabbitmq
+    environment:
+      RABBITMQ_DEFAULT_USER: paas
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:?set in .env}
+    ports: ["127.0.0.1:5672:5672", "127.0.0.1:15672:15672"]
+    volumes: [rabbitdata:/var/lib/rabbitmq]
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      retries: 20
+    networks: [internal]
+
+  registry:
+    image: registry:2
+    # Images are pushed and pulled by the host Docker daemon, hence localhost.
+    ports: ["127.0.0.1:5001:5000"]
+    volumes: [registrydata:/var/lib/registry]
+    networks: [internal]
+
+  core-api:
+    build: ./services/core-api
+    environment:
+      DATABASE_URL: postgresql+asyncpg://paas:${POSTGRES_PASSWORD}@postgres:5432/paas
+      RABBITMQ_URL: amqp://paas:${RABBITMQ_PASSWORD}@rabbitmq:5672/
+      INTERNAL_TOKEN: ${INTERNAL_TOKEN:?set in .env}
+      SESSION_SECRET: ${SESSION_SECRET:?set in .env}
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY:?set in .env}
+      GITHUB_CLIENT_ID: ${GITHUB_CLIENT_ID}
+      GITHUB_CLIENT_SECRET: ${GITHUB_CLIENT_SECRET}
+      ALLOWED_GITHUB_LOGINS: ${ALLOWED_GITHUB_LOGINS}
+      PUBLIC_URL: http://localhost:8000
+      APP_URL_TEMPLATE: http://{slug}.localhost:8080
+      GATEWAY_INTERNAL_URL: http://runtime-gateway:8081
+    ports: ["127.0.0.1:8000:8000"]
+    depends_on:
+      postgres: {condition: service_healthy}
+      rabbitmq: {condition: service_healthy}
+    networks: [internal]
+
+  build-service:
+    build: ./services/build-service
+    environment:
+      RABBITMQ_URL: amqp://paas:${RABBITMQ_PASSWORD}@rabbitmq:5672/
+      CORE_API_URL: ${CORE_API_URL:-http://core-api:8000}
+      INTERNAL_TOKEN: ${INTERNAL_TOKEN}
+      REGISTRY: localhost:5001
+      BUILD_TIMEOUT: 10m
+    volumes: ["/var/run/docker.sock:/var/run/docker.sock"]
+    restart: unless-stopped
+    networks: [internal]
+
+  runtime-gateway:
+    build: ./services/runtime-gateway
+    environment:
+      CORE_API_URL: ${CORE_API_URL:-http://core-api:8000}
+      INTERNAL_TOKEN: ${INTERNAL_TOKEN}
+      BASE_DOMAIN: localhost
+      APPS_NETWORK: paas-apps
+      IDLE_TIMEOUT: ${IDLE_TIMEOUT:-60s}
+      START_TIMEOUT: 30s
+      MAX_ACTIVE: "5"
+    ports: ["127.0.0.1:8080:8080"]
+    volumes: ["/var/run/docker.sock:/var/run/docker.sock"]
+    restart: unless-stopped
+    networks: [internal, apps]
+
+networks:
+  internal:
+  apps:
+    name: paas-apps
+
+volumes:
+  pgdata:
+  rabbitdata:
+  registrydata:
