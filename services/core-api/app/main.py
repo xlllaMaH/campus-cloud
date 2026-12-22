@@ -1,4 +1,7 @@
+import asyncio
+import contextlib
 import logging
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
@@ -6,10 +9,22 @@ from sqlalchemy import text
 
 from app.db import engine
 from app.internal import routes as internal
+from app.publisher import run_publisher
 
+logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
 logger = logging.getLogger(__name__)
 
-app = FastAPI(title="core-api", docs_url=None, redoc_url=None, openapi_url=None)
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    publisher = asyncio.create_task(run_publisher())
+    yield
+    publisher.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await publisher
+
+
+app = FastAPI(lifespan=lifespan, title="core-api", docs_url=None, redoc_url=None, openapi_url=None)
 app.include_router(internal.router)
 
 

@@ -1,9 +1,12 @@
 from pydantic import SecretStr
-from pydantic_settings import BaseSettings
+from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
     """Settings read from the environment; docker-compose.yaml provides all of them."""
+
+    # A configuration error must not print secrets into the log.
+    model_config = SettingsConfigDict(hide_input_in_errors=True)
 
     database_url: SecretStr
     rabbitmq_url: SecretStr
