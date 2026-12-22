@@ -75,3 +75,24 @@ func (w *workspace) run(ctx context.Context, name string, args ...string) error 
 
 	return cmd.Run()
 }
+
+// retryPauses are the waits before the second and the third attempt.
+var retryPauses = []time.Duration{2 * time.Second, 5 * time.Second}
+
+// runWithRetries is run for commands that may fail because of the network.
+func (w *workspace) runWithRetries(ctx context.Context, name string, args ...string) error {
+	err := w.run(ctx, name, args...)
+	for _, pause := range retryPauses {
+		if err == nil || ctx.Err() != nil {
+			break
+		}
+		fmt.Fprintf(w.logs, "%v, will retry in %s\n", err, pause)
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(pause):
+		}
+		err = w.run(ctx, name, args...)
+	}
+	return err
+}

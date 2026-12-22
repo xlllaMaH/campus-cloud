@@ -96,7 +96,7 @@ func (b *builder) build(ctx context.Context, j job, logs io.Writer) error {
 		fmt.Fprintln(logs, err)
 		return errors.New("docker build failed")
 	}
-	if err := w.run(ctx, "docker", "push", image); err != nil {
+	if err := w.runWithRetries(ctx, "docker", "push", image); err != nil {
 		fmt.Fprintln(logs, err)
 		return errors.New("docker push failed")
 	}
@@ -105,18 +105,17 @@ func (b *builder) build(ctx context.Context, j job, logs io.Writer) error {
 
 // fetch downloads exactly the requested commit, without history.
 func fetch(ctx context.Context, w *workspace, j job) error {
-	steps := [][]string{
-		{"init", "--quiet"},
-		{"remote", "add", "origin", j.RepositoryURL},
-		{"fetch", "--depth", "1", "origin", j.CommitSHA},
-		{"checkout", "--quiet", "FETCH_HEAD"},
+	if err := w.run(ctx, "git", "init", "--quiet"); err != nil {
+		return err
 	}
-	for _, args := range steps {
-		if err := w.run(ctx, "git", args...); err != nil {
-			return err
-		}
+	if err := w.run(ctx, "git", "remote", "add", "origin", j.RepositoryURL); err != nil {
+		return err
 	}
-	return nil
+	// Only the steps that use the network are repeated.
+	if err := w.runWithRetries(ctx, "git", "fetch", "--depth", "1", "origin", j.CommitSHA); err != nil {
+		return err
+	}
+	return w.run(ctx, "git", "checkout", "--quiet", "FETCH_HEAD")
 }
 
 // shortDuration prints 10m instead of 10m0s.
