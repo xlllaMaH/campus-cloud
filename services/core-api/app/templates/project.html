@@ -9,6 +9,9 @@
 </dl>
 
 <h2>Деплои</h2>
+{% if deploy_error %}
+<p class="errors">{{ deploy_error }}</p>
+{% endif %}
 <form method="post" action="/projects/{{ project.id }}/deploy">
   <input type="hidden" name="csrf_token" value="{{ request.session.csrf_token }}">
   <button type="submit">Deploy</button>
@@ -50,23 +53,6 @@
   {% include "_settings_fields.html" %}
   <button type="submit">Сохранить</button>
 </form>
-
-<h2>Webhook</h2>
-<p>Чтобы push в основную ветку запускал деплой, добавьте webhook в настройках репозитория: тип <code>application/json</code>, событие push.</p>
-<dl>
-  <dt>URL</dt>
-  <dd><code>{{ webhook_url }}</code></dd>
-  <dt>Секрет</dt>
-  <dd>
-    <details>
-      <summary>Показать</summary>
-      <code>{{ project.webhook_secret }}</code>
-    </details>
-  </dd>
-</dl>
-{% if needs_tunnel %}
-<p>GitHub не видит <code>localhost</code>: вместо него подставьте адрес туннеля.</p>
-{% endif %}
 
 <h2>Удаление</h2>
 <details>

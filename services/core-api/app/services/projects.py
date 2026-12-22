@@ -105,10 +105,6 @@ async def get_owned_project(session: AsyncSession, user: User, project_id: str) 
     return project
 
 
-def webhook_url() -> str:
-    return f"{settings.public_url.rstrip('/')}/webhooks/github"
-
-
 def app_url(project: Project) -> str:
     """Public address of the running application."""
     return settings.app_url_template.format(slug=project.slug)

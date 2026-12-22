@@ -15,7 +15,7 @@ from sqlalchemy import func, select, update
 
 from app.config import settings
 from app.db import SessionFactory
-from app.models import Deployment, Project
+from app.models import FINAL_STATUSES, Deployment, Project
 
 QUEUE = "build.jobs"
 POLL_SECONDS = 2
@@ -42,7 +42,8 @@ async def publish_pending(exchange: AbstractExchange) -> None:
             await session.execute(
                 select(Deployment, Project)
                 .join(Project, Project.id == Deployment.project_id)
-                .where(Deployment.published_at.is_(None))
+                # A deployment that timed out while the broker was down is not sent any more.
+                .where(Deployment.published_at.is_(None), Deployment.status.not_in(FINAL_STATUSES))
                 .order_by(Deployment.created_at)
             )
         ).all()
