@@ -12,8 +12,6 @@ import (
 	"strings"
 	"syscall"
 	"time"
-
-	amqp "github.com/rabbitmq/amqp091-go"
 )
 
 type config struct {
@@ -67,9 +65,7 @@ func main() {
 	defer stop()
 
 	slog.Info("build-service started", "registry", cfg.registry, "build_timeout", cfg.buildTimeout)
-	consume(ctx, cfg.rabbitURL, func(_ context.Context, d amqp.Delivery) {
-		// Not acknowledged on purpose: nothing is built yet, so the job must not be lost.
-		slog.Info("job received", "body", string(d.Body))
-	})
+	b := &builder{cfg: cfg, core: newCoreClient(cfg.coreURL, cfg.token)}
+	consume(ctx, cfg.rabbitURL, b.handle)
 	slog.Info("build-service stopped")
 }
