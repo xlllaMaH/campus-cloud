@@ -24,7 +24,9 @@ func (b *builder) handle(ctx context.Context, d amqp.Delivery) {
 	if err != nil {
 		// A broken job stays broken: drop it instead of receiving it again and again.
 		slog.Error("invalid job dropped", "error", err, "body", string(d.Body))
-		ack(d)
+		if b.reportInvalid(ctx, j.DeploymentID, err) {
+			ack(d)
+		}
 		return
 	}
 	log := slog.With("deployment_id", j.DeploymentID)
@@ -42,6 +44,20 @@ func (b *builder) handle(ctx context.Context, d amqp.Delivery) {
 		log.Info("job finished")
 	}
 	ack(d)
+}
+
+// reportInvalid marks the deployment of a broken job as failed, otherwise it
+// would stay queued forever. Without a valid ID there is nobody to report to.
+// It returns false if the service is stopping and the job must stay in the queue.
+func (b *builder) reportInvalid(ctx context.Context, deploymentID string, cause error) bool {
+	if !uuidPattern.MatchString(deploymentID) {
+		return true
+	}
+	reason := "invalid job: " + cause.Error()
+	// A JSON error may quote a long value from the message.
+	reason = reason[:min(len(reason), 200)]
+	err := b.core.sendStatus(ctx, deploymentID, statusUpdate{Status: "failed", Error: reason})
+	return err == nil || errors.Is(err, errJobGone)
 }
 
 // run reports the progress of a job to core-api. It returns nil when the final
