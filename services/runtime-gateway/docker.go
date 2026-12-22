@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"io"
+	"net/netip"
 	"sort"
 	"strconv"
 
@@ -58,6 +60,24 @@ func newDockerRuntime(network string) (*dockerRuntime, error) {
 		return nil, err
 	}
 	return &dockerRuntime{cli: cli, network: network}, nil
+}
+
+// Subnets returns the address ranges of the network where student apps run.
+func (d *dockerRuntime) Subnets(ctx context.Context) ([]netip.Prefix, error) {
+	res, err := d.cli.NetworkInspect(ctx, d.network, client.NetworkInspectOptions{})
+	if err != nil {
+		return nil, err
+	}
+	var subnets []netip.Prefix
+	for _, c := range res.Network.IPAM.Config {
+		if c.Subnet.IsValid() {
+			subnets = append(subnets, c.Subnet)
+		}
+	}
+	if len(subnets) == 0 {
+		return nil, fmt.Errorf("network %s has no subnet", d.network)
+	}
+	return subnets, nil
 }
 
 func (d *dockerRuntime) EnsureImage(ctx context.Context, image string) error {

@@ -7,9 +7,11 @@
 | Порт | Назначение | Доступ |
 |---|---|---|
 | 8080 | публичный прокси | с компьютера |
-| 8081 | внутренний API (логи, удаление) | только из Docker-сети, заголовок `X-Internal-Token` |
+| 8081 | внутренний API (логи, удаление) | только из сети `internal`, заголовок `X-Internal-Token` |
 
 Это два разных сервера: через 8080 внутренний API не открыть.
+
+Приложения студентов на 8081 не попадают: соединения из сети `APPS_NETWORK` шлюз закрывает сразу (`curl` пишет `Empty reply from server`). Подсеть он спрашивает у Docker при старте и без неё не запускается.
 
 ## Запуск
 
@@ -31,8 +33,8 @@ python contracts/stub_core.py
 Логи и удаление:
 
 ```
-docker run --rm --network paas-apps curlimages/curl -s -H "X-Internal-Token: <значение>" "http://runtime-gateway:8081/internal/projects/hello/logs?tail=50"
-docker run --rm --network paas-apps curlimages/curl -s -X DELETE -H "X-Internal-Token: <значение>" http://runtime-gateway:8081/internal/projects/hello
+docker run --rm --network university-paas_internal curlimages/curl -s -H "X-Internal-Token: <значение>" "http://runtime-gateway:8081/internal/projects/hello/logs?tail=50"
+docker run --rm --network university-paas_internal curlimages/curl -s -X DELETE -H "X-Internal-Token: <значение>" http://runtime-gateway:8081/internal/projects/hello
 ```
 
 ### Тесты
@@ -78,6 +80,8 @@ docker run --rm -v "${PWD}/services/runtime-gateway:/src" -w /src golang:1.27-al
 
 **Состояние.** У каждого slug есть текущий контейнер и не больше одной долгой операции (запуск, остановка, удаление). Всё под одним mutex, а Docker вызывается вне его. Остальные запросы ждут конца операции по каналу.
 
+**Страница ожидания.** Пока приложение запускается, обычное открытие страницы (`GET` с `Accept: text/html`) сразу получает «Приложение запускается» (код 202), страница обновляется каждые 2 секунды. Остальные запросы (формы, скрипты, `curl`) ждут само приложение: им подменять ответ нельзя. Неудачный запуск даёт 503. Если не проснулась и старая версия, браузер видит 503, а не бесконечное ожидание.
+
 **Один запуск на всех.** Запуск идёт в своей goroutine и не зависит от запроса: если браузер отключился, остальные всё равно дождутся приложения.
 
 **Простой без гонок.** Счётчик активных запросов меняется под тем же mutex, под которым монитор решает остановить контейнер. WebSocket считается автоматически: прокси возвращается только после закрытия соединения.
@@ -98,7 +102,6 @@ docker run --rm -v "${PWD}/services/runtime-gateway:/src" -w /src golang:1.27-al
 
 ## Ограничения
 
-- Приложения студентов находятся в одной сети с gateway и могут обращаться к 8081. Их останавливает только `INTERNAL_TOKEN`.
 - При замене версии `MAX_ACTIVE` может временно превышаться на 1.
 - Запросы к старой версии при переключении не дожидаются: долгие соединения обрываются.
 - Состояние хранится в памяти, поэтому экземпляр gateway может быть только один.

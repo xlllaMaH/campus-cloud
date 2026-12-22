@@ -41,6 +41,21 @@ func notFoundPage(w http.ResponseWriter) {
 	errorPage(w, http.StatusNotFound, "Приложение не найдено", "Проверьте адрес.")
 }
 
+// startingPage is shown while the container starts. It reloads itself until the app is ready.
+func startingPage(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusAccepted)
+	fmt.Fprint(w, "<!doctype html>\n<meta charset=\"utf-8\">\n<meta http-equiv=\"refresh\" content=\"2\">\n"+
+		"<title>Приложение запускается</title>\n<h1>Приложение запускается</h1>\n<p>Страница обновится сама.</p>\n")
+}
+
+// opensPage reports whether a person opens a page in a browser. Such a request can be answered
+// with startingPage; a form, a script or an image has to wait for the app itself.
+func opensPage(r *http.Request) bool {
+	return r.Method == http.MethodGet && strings.Contains(r.Header.Get("Accept"), "text/html")
+}
+
 func publicHandler(baseDomain string, core *coreClient, apps *Manager) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		slug, ok := slugFromHost(r.Host, baseDomain)
@@ -76,12 +91,14 @@ func publicHandler(baseDomain string, core *coreClient, apps *Manager) http.Hand
 }
 
 func serveApp(w http.ResponseWriter, r *http.Request, apps *Manager, info runtimeInfo) {
-	// The first request waits here while the container starts.
-	addr, release, err := apps.Acquire(r.Context(), info)
+	// While the container starts, a browser gets a waiting page and other requests wait here.
+	addr, release, err := apps.Acquire(r.Context(), info, !opensPage(r))
 	switch {
 	case r.Context().Err() != nil: // the browser is gone, nobody to answer
 	case errors.Is(err, errProjectNotFound): // deleted while this request was waiting
 		notFoundPage(w)
+	case errors.Is(err, errStarting):
+		startingPage(w)
 	case errors.Is(err, errBusy):
 		errorPage(w, http.StatusServiceUnavailable, "Слишком много запущенных приложений", "Подождите, пока одно из них уснёт, и обновите страницу.")
 	case err != nil:
