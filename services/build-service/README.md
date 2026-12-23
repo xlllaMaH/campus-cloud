@@ -19,7 +19,7 @@
 - `POST /internal/deployments/{id}/status`: `{"status": "building" | "ready" | "failed", "image": "...", "error": "..."}`. Успех: 200.
 - `POST /internal/deployments/{id}/logs`: `{"seq": 1, "chunk": "..."}`. Успех: 204.
 
-Это общий договор с core-api и runtime-gateway: менять его можно только согласованно.
+Формат общий с core-api: менять его можно только согласованно.
 
 ## Запуск
 
@@ -98,7 +98,7 @@ docker run --rm -v "${PWD}:/src" -v paas-gomod:/go/pkg/mod -w /src golang:1.27-a
 
 ## Проверка без core-api
 
-1. Убедиться, что в очереди нет настоящих заданий.
+1. Убедиться, что в очереди нет настоящих заданий: сборщик с заглушкой заберёт их, и деплой останется в `queued`.
 2. В PowerShell из корня репозитория: `$env:INTERNAL_TOKEN="<из .env>"; $env:STUB_PORT="8011"; python contracts/stub_core.py`.
 3. В другом окне: `$env:CORE_API_URL="http://host.docker.internal:8011"; docker compose up -d --build --no-deps build-service`.
 4. Опубликовать задание (формат выше) через `http://localhost:15672`, подставив настоящие репозиторий и SHA.

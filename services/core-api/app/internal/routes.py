@@ -1,4 +1,4 @@
-"""Internal API used by build-service and runtime-gateway, see contracts/internal-api.md."""
+"""Internal API used by build-service and runtime-gateway, see README.md."""
 
 import hmac
 import uuid

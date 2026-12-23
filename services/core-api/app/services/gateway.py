@@ -1,4 +1,4 @@
-"""Calls to the internal API of runtime-gateway (contracts/internal-api.md, section 3)."""
+"""Calls to the internal API of runtime-gateway."""
 
 import logging
 

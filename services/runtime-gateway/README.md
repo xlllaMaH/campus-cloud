@@ -13,6 +13,17 @@
 
 Приложения студентов на 8081 не попадают: соединения из сети `APPS_NETWORK` шлюз закрывает сразу (`curl` пишет `Empty reply from server`). Подсеть он спрашивает у Docker при старте и без неё не запускается.
 
+## Обмен с core-api
+
+Шлюз спрашивает `GET /internal/runtime/{slug}` и получает образ, порт, переменные и номер деплоя. Ответ 404 значит, что проекта нет, 409, что готовой версии ещё нет.
+
+На порту 8081 core-api вызывает:
+
+- `GET /internal/projects/{slug}/logs?tail=N`: логи приложения;
+- `DELETE /internal/projects/{slug}`: остановить и удалить контейнеры проекта.
+
+В обе стороны передаётся заголовок `X-Internal-Token`.
+
 ## Запуск
 
 Из корня репозитория, с заполненным `.env`:
@@ -39,7 +50,7 @@ docker run --rm --network university-paas_internal curlimages/curl -s -X DELETE 
 
 ### Тесты
 
-Go на компьютере не нужен:
+Go на компьютере не нужен. Из корня репозитория (PowerShell):
 
 ```
 docker run --rm -v "${PWD}/services/runtime-gateway:/src" -w /src golang:1.27-alpine sh -c "apk add -q gcc musl-dev && go vet ./... && CGO_ENABLED=1 go test -race ./..."
