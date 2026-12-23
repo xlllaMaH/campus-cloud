@@ -7,7 +7,17 @@
 - отвечает runtime-gateway, какой образ запускать;
 - показывает логи приложения и удаляет проекты.
 
-Обмен между сервисами описан в контракте `contracts/internal-api.md`.
+## Обмен с другими сервисами
+
+| Кто вызывает | Запрос | Зачем |
+|---|---|---|
+| core-api → очередь `build.jobs` | JSON с репозиторием, коммитом и путём к Dockerfile | задание на сборку, формат в [README build-service](../build-service/README.md) |
+| build-service → core-api | `POST /internal/deployments/{id}/status` | статус `building`, `ready` или `failed`; 404 и 409 значат, что результат не нужен |
+| build-service → core-api | `POST /internal/deployments/{id}/logs` | порция лога сборки |
+| runtime-gateway → core-api | `GET /internal/runtime/{slug}` | образ, порт и переменные; 404 `project_not_found`, 409 `no_ready_deployment` |
+| core-api → runtime-gateway | `GET /internal/projects/{slug}/logs`, `DELETE /internal/projects/{slug}` | логи приложения и удаление контейнеров |
+
+Все запросы `/internal/*` идут с заголовком `X-Internal-Token`. Формат общий для трёх сервисов: менять его можно только согласованно.
 
 ## Запуск
 
@@ -107,4 +117,3 @@ docker compose exec core-api python -m scripts.seed --delete
 - Туннель открывает наружу весь порт 8000, включая `/internal/*`; их защищает только токен.
 - Переименование репозитория на GitHub ломает Deploy, проект нужно создать заново.
 - В списке репозиториев не больше 100, в истории 20 деплоев, в логе сборки последние 200 КБ.
-- Очередь общая: если build-service запущен с заглушкой, он заберёт настоящие задания, и деплой останется в `queued`.

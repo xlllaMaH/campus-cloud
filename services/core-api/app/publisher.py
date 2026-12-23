@@ -1,4 +1,4 @@
-"""Sends build jobs to RabbitMQ (contracts/internal-api.md, section 1).
+"""Sends build jobs to RabbitMQ (message format: build-service README).
 
 A deployment is saved with an empty `published_at`; this background task sends such deployments
 and fills the column once the broker has confirmed the message. Nothing is lost while RabbitMQ is
