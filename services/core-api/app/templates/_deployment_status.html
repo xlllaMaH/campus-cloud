@@ -1,6 +1,7 @@
 {# Without hx-trigger in the final state, so the polling stops by itself. #}
 <div id="status" class="panel"{% if not finished %} hx-get="/projects/{{ project.id }}/deployments/{{ deployment.id }}/status" hx-trigger="every 2s" hx-swap="outerHTML"{% endif %}>
   {% set status = deployment.status %}
+  <div class="progress">
   <ol class="path steps">
     <li class="{{ 'current' if status == 'queued' else 'done' }}"><strong>В очереди</strong></li>
     <li class="{% if status == 'building' %}current{% elif status == 'ready' %}done{% endif %}"><strong>Сборка</strong></li>
@@ -10,6 +11,10 @@
     <li class="{{ 'done' if status == 'ready' }}"><strong>Готово</strong></li>
     {% endif %}
   </ol>
+  {% if status == 'ready' %}
+  <a class="button" href="{{ app_url(project) }}" target="_blank" rel="noopener">Открыть приложение</a>
+  {% endif %}
+  </div>
   <p><span class="status status-{{ status }}">{{ status }}</span></p>
   {% if deployment.error %}
   <p class="errors">{{ deployment.error }}</p>
