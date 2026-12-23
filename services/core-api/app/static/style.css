@@ -343,8 +343,16 @@ tr:last-child td {
 }
 
 /* Steps of one deployment */
+.progress {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 1rem;
+  margin-bottom: 1.5rem;
+}
 .path.steps {
-  margin: 0 0 1.5rem;
+  flex: 1 1 18rem;
+  margin: 0;
 }
 .steps li::before {
   background: var(--surface);
