@@ -359,7 +359,7 @@ tr:last-child td {
 }
 .steps li.current::before {
   border-color: var(--emerald);
-  animation: pulse 1.4s ease-out infinite;
+  animation: pulse 1s ease-out infinite;
 }
 .steps li.failed::before {
   background: var(--danger);
