@@ -30,11 +30,7 @@ func slugFromHost(host, baseDomain string) (string, bool) {
 
 // errorPage sends a small human readable page.
 func errorPage(w http.ResponseWriter, status int, title, text string) {
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
-	w.WriteHeader(status)
-	fmt.Fprintf(w, "<!doctype html>\n<meta charset=\"utf-8\">\n<title>%[1]s</title>\n<h1>%[1]s</h1>\n<p>%[2]s</p>\n",
-		html.EscapeString(title), html.EscapeString(text))
+	writePage(w, status, "", title, text)
 }
 
 func notFoundPage(w http.ResponseWriter) {
@@ -43,11 +39,16 @@ func notFoundPage(w http.ResponseWriter) {
 
 // startingPage is shown while the container starts. It reloads itself until the app is ready.
 func startingPage(w http.ResponseWriter) {
+	const head = `<meta http-equiv="refresh" content="2"><style>.bar{display:block}</style>`
+	writePage(w, http.StatusAccepted, head, "Приложение запускается", "Страница обновится сама.")
+}
+
+// writePage fills the shared template (page.go) with a title and one line of text.
+func writePage(w http.ResponseWriter, status int, head, title, text string) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
-	w.WriteHeader(http.StatusAccepted)
-	fmt.Fprint(w, "<!doctype html>\n<meta charset=\"utf-8\">\n<meta http-equiv=\"refresh\" content=\"2\">\n"+
-		"<title>Приложение запускается</title>\n<h1>Приложение запускается</h1>\n<p>Страница обновится сама.</p>\n")
+	w.WriteHeader(status)
+	fmt.Fprintf(w, pageTemplate, html.EscapeString(title), head, html.EscapeString(text))
 }
 
 // opensPage reports whether a person opens a page in a browser. Such a request can be answered

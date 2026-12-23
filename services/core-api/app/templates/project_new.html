@@ -1,6 +1,10 @@
 {% extends "base.html" %}
 {% block content %}
-<h1>Новый проект</h1>
+<a class="back" href="/">← Все проекты</a>
+<div class="heading">
+  <h1>Новый проект</h1>
+</div>
+<section class="panel">
 {% include "_errors.html" %}
 {% if not repositories %}
 <p>На GitHub нет ваших публичных репозиториев.</p>
@@ -19,4 +23,5 @@
   <button type="submit">Создать</button>
 </form>
 {% endif %}
+</section>
 {% endblock %}
