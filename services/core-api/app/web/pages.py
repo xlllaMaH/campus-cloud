@@ -119,7 +119,7 @@ async def deploy(
     request: Request, session: Session, user: CurrentUser, project: OwnedProject
 ) -> Response:
     try:
-        await deployments.deploy_latest(session, user, project)
+        deployment = await deployments.deploy_latest(session, user, project)
     except deployments.DeployInProgress:
         message = "Предыдущий деплой ещё не завершён. Дождитесь его окончания."
         return await _project_page(request, session, user, project, deploy_error=message)
@@ -128,7 +128,9 @@ async def deploy(
             "Не удалось прочитать последний коммит. Репозиторий должен быть публичным и не пустым."
         )
         raise PageError(502, message) from None
-    return RedirectResponse(f"/projects/{project.id}", status_code=303)
+    # The deployment page shows the progress and the build log as they arrive.
+    url = f"/projects/{project.id}/deployments/{deployment.id}"
+    return RedirectResponse(url, status_code=303)
 
 
 @router.post("/projects/{project_id}/settings", dependencies=[Depends(csrf.require_csrf)])

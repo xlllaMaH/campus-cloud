@@ -19,7 +19,9 @@
 <p class="errors">{{ deploy_error }}</p>
 {% endif %}
 
-<section class="panel">
+{# While a deployment is unfinished, only this section is reloaded, so typed settings stay. #}
+{% set unfinished = deployments | selectattr("status", "in", ["queued", "building"]) | list %}
+<section id="deployments" class="panel"{% if unfinished %} hx-get="/projects/{{ project.id }}" hx-select="#deployments" hx-trigger="every 2s" hx-swap="outerHTML"{% endif %}>
   <h2>Деплои</h2>
   {% if deployments %}
   <table>
