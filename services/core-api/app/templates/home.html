@@ -1,28 +1,42 @@
 {% extends "base.html" %}
 {% block content %}
 {% if not user %}
-<p>Подключите репозиторий GitHub и получите ссылку на работающее приложение.</p>
-<p><a href="/auth/login">Войти через GitHub</a></p>
+<section class="hero">
+  <div>
+    <h1>Ваш проект по ссылке, прямо из GitHub</h1>
+    <p>Платформа для размещения и запуска студенческих проектов. Нужен только репозиторий с Dockerfile.</p>
+    <a class="button" href="/auth/login">Войти через GitHub</a>
+  </div>
+  <img src="/static/logo.svg" width="304" height="251" alt="">
+</section>
+<ol class="path">
+  <li><strong>Подключите репозиторий</strong><span>Публичный, с Dockerfile.</span></li>
+  <li><strong>Нажмите Deploy</strong><span>Образ соберётся сам, лог виден на странице.</span></li>
+  <li><strong>Откройте ссылку</strong><span>Приложение запустится при первом обращении.</span></li>
+</ol>
 {% else %}
-<h1>Проекты</h1>
-<p><a href="/projects/new">Новый проект</a></p>
+<div class="heading">
+  <h1>Проекты</h1>
+  <a class="button" href="/projects/new">Новый проект</a>
+</div>
 {% if projects %}
-<table>
-  <thead>
-    <tr><th>Проект</th><th>Репозиторий</th><th>Адрес приложения</th></tr>
-  </thead>
-  <tbody>
-    {% for project in projects %}
-    <tr>
-      <td><a href="/projects/{{ project.id }}">{{ project.slug }}</a></td>
-      <td>{{ project.repo_full_name }}</td>
-      <td><a href="{{ app_url(project) }}">{{ app_url(project) }}</a></td>
-    </tr>
-    {% endfor %}
-  </tbody>
-</table>
+<ul class="projects">
+  {% for project in projects %}
+  <li>
+    <div>
+      <a class="name" href="/projects/{{ project.id }}">{{ project.slug }}</a>
+      <span class="muted">{{ project.repo_full_name }}</span>
+    </div>
+    <a href="{{ app_url(project) }}">{{ app_url(project) }}</a>
+  </li>
+  {% endfor %}
+</ul>
 {% else %}
-<p>Проектов пока нет.</p>
+<div class="panel empty">
+  <img src="/static/logo.svg" width="128" height="106" alt="">
+  <h2>Проектов пока нет</h2>
+  <p class="muted">Создайте первый: выберите репозиторий и поддомен.</p>
+</div>
 {% endif %}
 {% endif %}
 {% endblock %}
